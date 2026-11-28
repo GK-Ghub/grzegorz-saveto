@@ -1,0 +1,625 @@
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
+const { EventEmitter } = require('events');
+
+function genId() {
+  return 't_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
+}
+
+function sanitizeFilename(name) {
+  return (
+    (name || 'download')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200) || 'download'
+  );
+}
+
+/**
+ * Probe the server for total size and Range support using a single
+ * `Range: bytes=0-0` request (returns 206 + Content-Range when supported).
+ */
+function isRedirect(code) {
+  return code === 301 || code === 302 || code === 303 || code === 307 || code === 308;
+}
+
+function resolveRedirect(location, baseUrl) {
+  try {
+    return new URL(location, baseUrl).toString();
+  } catch {
+    return location;
+  }
+}
+
+function probe(url) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (result) => {
+      if (!settled) {
+        settled = true;
+        resolve(result);
+      }
+    };
+
+    const attempt = (u, redirects) => {
+      const mod = u.startsWith('https') ? https : http;
+      const headers = {
+        'User-Agent': 'SaveTo/1.0',
+        'Accept-Encoding': 'identity',
+        Range: 'bytes=0-0',
+      };
+
+      const req = mod.get(u, { headers, timeout: 15000 }, (res) => {
+        if (isRedirect(res.statusCode) && res.headers.location && redirects < 5) {
+          res.resume();
+          return attempt(resolveRedirect(res.headers.location, u), redirects + 1);
+        }
+        if (res.statusCode === 206) {
+          const m = (res.headers['content-range'] || '').match(/\/(\d+)$/);
+          res.resume();
+          done({ total: m ? parseInt(m[1], 10) : 0, supportsRange: true });
+        } else if (res.statusCode === 200) {
+          const len = parseInt(res.headers['content-length'], 10) || 0;
+          req.destroy(); // don't download the full body just to probe
+          done({ total: len, supportsRange: false });
+        } else {
+          res.resume();
+          done({ total: 0, supportsRange: false });
+        }
+      });
+
+      req.on('timeout', () => {
+        req.destroy();
+        done({ total: 0, supportsRange: false });
+      });
+      req.on('error', () => done({ total: 0, supportsRange: false }));
+    };
+
+    attempt(url, 0);
+  });
+}
+
+class Segment {
+  constructor(manager, task, index, startOffset, endOffset) {
+    this.manager = manager;
+    this.task = task;
+    this.index = index;
+    this.startOffset = startOffset;
+    this.endOffset = endOffset; // inclusive, or null for single-stream/unknown
+    this.status = 'idle'; // idle | downloading | done | error
+    this.bytes = 0;
+    this.speed = 0;
+    this.req = null;
+    this.ws = null;
+    this.retries = 0;
+    this._timer = null;
+    this._lastBytes = 0;
+    this._lastTime = Date.now();
+  }
+
+  get partPath() {
+    return this.task.streams > 1
+      ? `${this.task.finalPath}.part${this.index}`
+      : `${this.task.finalPath}.part`;
+  }
+
+  get length() {
+    return this.endOffset == null ? null : this.endOffset - this.startOffset + 1;
+  }
+
+  async start() {
+    this._timer = setInterval(() => this._tick(), 1000);
+    try {
+      let size = 0;
+      try {
+        size = (await fsp.stat(this.partPath)).size;
+      } catch {}
+      this.bytes = size;
+
+      const len = this.length;
+      if (len != null && this.bytes >= len) {
+        this.status = 'done';
+        this._stopTicker();
+        this.manager._onSegmentDone(this.task, this);
+        return;
+      }
+      this._open(this.startOffset + this.bytes, this.endOffset);
+    } catch (err) {
+      this._fail(err);
+    }
+  }
+
+  _tick() {
+    const now = Date.now();
+    const dt = (now - this._lastTime) / 1000;
+    if (dt > 0) {
+      this.speed = (this.bytes - this._lastBytes) / dt;
+      this._lastBytes = this.bytes;
+      this._lastTime = now;
+    }
+  }
+
+  _stopTicker() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+  }
+
+  _open(rangeStart, rangeEnd) {
+    this._issueRequest(this.task.url, rangeStart, rangeEnd, 0);
+  }
+
+  _issueRequest(url, rangeStart, rangeEnd, redirects) {
+    const mod = url.startsWith('https') ? https : http;
+    const headers = { 'User-Agent': 'SaveTo/1.0', 'Accept-Encoding': 'identity' };
+    const resume = rangeStart > 0 || rangeEnd != null;
+    if (resume) headers['Range'] = `bytes=${rangeStart}-${rangeEnd != null ? rangeEnd : ''}`;
+
+    this.req = mod.get(url, { headers }, (res) => {
+      // Follow redirects (e.g. 302 to a CDN / signed URL)
+      if (isRedirect(res.statusCode) && res.headers.location && redirects < 5) {
+        res.resume();
+        this.req = null;
+        this._issueRequest(resolveRedirect(res.headers.location, url), rangeStart, rangeEnd, redirects + 1);
+        return;
+      }
+
+      if (res.statusCode === 416) {
+        this._done();
+        return;
+      }
+      if (res.statusCode !== 206 && res.statusCode !== 200) {
+        this._fail(new Error(`HTTP ${res.statusCode}`));
+        return;
+      }
+
+      // Update total size when available
+      if (res.statusCode === 206) {
+        const m = (res.headers['content-range'] || '').match(/\/(\d+)$/);
+        if (m && !this.task.totalBytes) this.task.totalBytes = parseInt(m[1], 10);
+      } else if (res.statusCode === 200) {
+        const len = parseInt(res.headers['content-length'], 10);
+        if (len > 0 && !this.task.totalBytes) this.task.totalBytes = len;
+        if (resume) this.bytes = 0; // server ignored Range, restart segment
+      }
+
+      const flags = res.statusCode === 200 && resume ? 'w' : 'a';
+      this.ws = fs.createWriteStream(this.partPath, { flags });
+      this.status = 'downloading';
+
+      res.on('data', (chunk) => {
+        this.bytes += chunk.length;
+        if (this.ws && !this.ws.write(chunk)) {
+          res.pause();
+          this.ws.once('drain', () => res.resume());
+        }
+      });
+      res.on('end', () => {
+        const ws = this.ws;
+        if (ws) ws.end(() => this._done());
+        else this._done();
+      });
+      res.on('error', (err) => this._fail(err));
+    });
+
+    this.req.on('error', (err) => this._fail(err));
+  }
+
+  _done() {
+    if (this.status === 'done' || this.status === 'paused') return;
+    this.status = 'done';
+    this._stopTicker();
+    this._cleanup();
+    this.manager._onSegmentDone(this.task, this);
+  }
+
+  _fail(err) {
+    if (this.status === 'paused') return;
+    if (this.task.status !== 'downloading') return;
+    this._cleanup();
+    if (this.retries < 3) {
+      this.retries++;
+      const delay = 1000 * this.retries;
+      setTimeout(() => {
+        if (this.task.status === 'downloading') this.start().catch(() => {});
+      }, delay);
+    } else {
+      this.status = 'error';
+      this._stopTicker();
+      this.manager._onSegmentError(this.task, this, err);
+    }
+  }
+
+  pause() {
+    if (this.status === 'paused') return;
+    this.status = 'paused';
+    this._stopTicker();
+    this._cleanup();
+  }
+
+  _cleanup() {
+    if (this.req) {
+      try {
+        this.req.destroy();
+      } catch {}
+      this.req = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.end();
+      } catch {}
+      this.ws = null;
+    }
+  }
+}
+
+class DownloadManager extends EventEmitter {
+  constructor({ downloadDir, stateFile, maxConcurrent = 1, connectionsPerFile = 1 }) {
+    super();
+    this.downloadDir = downloadDir;
+    this.stateFile = stateFile;
+    this.maxConcurrent = maxConcurrent;
+    this.connectionsPerFile = connectionsPerFile;
+    this.tasks = new Map();
+    this._saveTimer = null;
+  }
+
+  async init() {
+    try {
+      const raw = await fsp.readFile(this.stateFile, 'utf8');
+      const saved = JSON.parse(raw);
+      if (saved.settings) {
+        this.maxConcurrent = saved.settings.maxConcurrent || 1;
+        this.connectionsPerFile = saved.settings.connectionsPerFile || 1;
+      }
+      for (const t of saved.tasks || []) {
+        if (t.status === 'downloading') t.status = 'paused';
+        t.segments = [];
+        t.speed = 0;
+        await this._restoreProgress(t);
+        this.tasks.set(t.id, t);
+      }
+    } catch {}
+    this.schedule();
+  }
+
+  async _restoreProgress(task) {
+    let total = 0;
+    try {
+      if (task.streams > 1) {
+        for (let i = 0; i < task.streams; i++) {
+          try {
+            total += (await fsp.stat(`${task.finalPath}.part${i}`)).size;
+          } catch {}
+        }
+      } else {
+        try {
+          total = (await fsp.stat(`${task.finalPath}.part`)).size;
+        } catch {}
+      }
+    } catch {}
+    task.downloadedBytes = total;
+  }
+
+  getSettings() {
+    return { maxConcurrent: this.maxConcurrent, connectionsPerFile: this.connectionsPerFile };
+  }
+
+  setSettings(s) {
+    if (s.maxConcurrent) this.maxConcurrent = Math.max(1, parseInt(s.maxConcurrent) || 1);
+    if (s.connectionsPerFile) this.connectionsPerFile = Math.max(1, parseInt(s.connectionsPerFile) || 1);
+    this._persist();
+    this.emit('changed');
+    this.schedule();
+  }
+
+  addTask(url, { filename, streams } = {}) {
+    const id = genId();
+    let base = filename;
+    if (!base) {
+      try {
+        base = path.basename(new URL(url).pathname);
+      } catch {
+        base = 'download';
+      }
+    }
+    base = sanitizeFilename(base);
+
+    const task = {
+      id,
+      url,
+      filename: base,
+      status: 'queued',
+      totalBytes: 0,
+      downloadedBytes: 0,
+      speed: 0,
+      error: null,
+      streams: Math.max(1, parseInt(streams) || this.connectionsPerFile),
+      segments: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      finishedAt: null,
+      finalPath: path.join(this.downloadDir, base),
+      retries: 0,
+    };
+    this.tasks.set(id, task);
+    this._persist();
+    this.schedule();
+    this.emit('changed');
+    return task;
+  }
+
+  async startTask(task) {
+    task.status = 'downloading';
+    task.error = null;
+    task.updatedAt = Date.now();
+
+    let streams = task.streams;
+
+    if (streams > 1) {
+      const { total, supportsRange } = await probe(task.url);
+      if (total > 0 && supportsRange) {
+        task.totalBytes = total;
+      } else {
+        // Server can't provide ranges — fall back to a single connection
+        streams = 1;
+        task.streams = 1;
+      }
+    }
+
+    if (streams === 1) {
+      const seg = new Segment(this, task, 0, 0, null);
+      task.segments = [seg];
+      seg.start().catch(() => {});
+    } else {
+      const total = task.totalBytes;
+      const chunk = Math.ceil(total / streams);
+      const segs = [];
+      for (let i = 0; i < streams; i++) {
+        const start = i * chunk;
+        const end = Math.min(start + chunk - 1, total - 1);
+        if (start > end) break;
+        segs.push(new Segment(this, task, i, start, end));
+      }
+      task.segments = segs;
+      segs.forEach((s) => s.start().catch(() => {}));
+    }
+
+    this._persist();
+    this.emit('changed');
+  }
+
+  schedule() {
+    const active = [...this.tasks.values()].filter((t) => t.status === 'downloading').length;
+    if (active >= this.maxConcurrent) return;
+    const next = [...this.tasks.values()].find((t) => t.status === 'queued');
+    if (!next) return;
+    this.startTask(next);
+  }
+
+  pauseTask(id) {
+    const task = this.tasks.get(id);
+    if (!task) return;
+    if (task.status === 'downloading') {
+      task.segments.forEach((s) => s.pause());
+      task.downloadedBytes = task.segments.reduce((a, s) => a + s.bytes, 0);
+    }
+    if (task.status === 'downloading' || task.status === 'queued') {
+      task.status = 'paused';
+    }
+    task.updatedAt = Date.now();
+    this._persist();
+    this.emit('changed');
+    this.schedule();
+  }
+
+  resumeTask(id) {
+    const task = this.tasks.get(id);
+    if (!task) return;
+    if (['paused', 'error', 'stopped'].includes(task.status)) {
+      task.status = 'queued';
+      task.error = null;
+      task.updatedAt = Date.now();
+      this._persist();
+      this.emit('changed');
+      this.schedule();
+    }
+  }
+
+  stopTask(id) {
+    const task = this.tasks.get(id);
+    if (!task) return;
+    if (task.status === 'downloading') {
+      task.segments.forEach((s) => s.pause());
+      task.downloadedBytes = task.segments.reduce((a, s) => a + s.bytes, 0);
+    }
+    task.status = 'stopped';
+    task.segments = [];
+    task.updatedAt = Date.now();
+    this._persist();
+    this.emit('changed');
+    this.schedule();
+  }
+
+  async removeTask(id, deleteFile = false) {
+    const task = this.tasks.get(id);
+    if (!task) return;
+    if (task.status === 'downloading') task.segments.forEach((s) => s.pause());
+
+    // Delete partial files
+    const n = Math.max(task.streams, 1);
+    if (n > 1) {
+      for (let i = 0; i < n; i++) {
+        await fsp.unlink(`${task.finalPath}.part${i}`).catch(() => {});
+      }
+    }
+    await fsp.unlink(`${task.finalPath}.part`).catch(() => {});
+
+    if (deleteFile) {
+      await fsp.unlink(task.finalPath).catch(() => {});
+    }
+
+    this.tasks.delete(id);
+    this._persist();
+    this.emit('changed');
+    this.schedule();
+  }
+
+  pauseAll() {
+    for (const t of this.tasks.values()) {
+      if (t.status === 'downloading' || t.status === 'queued') this.pauseTask(t.id);
+    }
+  }
+
+  resumeAll() {
+    for (const t of this.tasks.values()) {
+      if (['paused', 'error', 'stopped'].includes(t.status)) this.resumeTask(t.id);
+    }
+  }
+
+  clearFinished() {
+    for (const t of [...this.tasks.values()]) {
+      if (t.status === 'finished') this.tasks.delete(t.id);
+    }
+    this._persist();
+    this.emit('changed');
+  }
+
+  _onSegmentDone(task, seg) {
+    if (task.status !== 'downloading') return;
+    if (task.segments.every((s) => s.status === 'done')) {
+      this._finalize(task);
+    }
+  }
+
+  _onSegmentError(task, seg, err) {
+    if (task.status !== 'downloading') return;
+    task.segments.forEach((s) => {
+      if (s !== seg && s.status === 'downloading') s.pause();
+    });
+    task.status = 'error';
+    task.error = (err && err.message) || 'Download failed';
+    task.downloadedBytes = task.segments.reduce((a, s) => a + s.bytes, 0);
+    task.updatedAt = Date.now();
+    this._persist();
+    this.emit('changed');
+    this.schedule();
+  }
+
+  async _finalize(task) {
+    try {
+      if (task.segments.length > 1) {
+        await this._merge(task);
+      } else {
+        await fsp.rename(task.segments[0].partPath, task.finalPath).catch(async () => {
+          // rename can fail across devices; fallback to copy
+          await fsp.copyFile(task.segments[0].partPath, task.finalPath);
+          await fsp.unlink(task.segments[0].partPath).catch(() => {});
+        });
+      }
+      task.status = 'finished';
+      task.finishedAt = Date.now();
+      task.downloadedBytes = task.totalBytes || task.downloadedBytes;
+      task.error = null;
+    } catch (err) {
+      task.status = 'error';
+      task.error = 'Finalize failed: ' + err.message;
+    }
+    task.segments = [];
+    task.updatedAt = Date.now();
+    this._persist();
+    this.emit('changed');
+    this.schedule();
+  }
+
+  async _merge(task) {
+    const out = fs.createWriteStream(task.finalPath, { flags: 'w' });
+    for (const seg of task.segments) {
+      await new Promise((resolve, reject) => {
+        const rs = fs.createReadStream(seg.partPath);
+        rs.on('error', reject);
+        rs.pipe(out, { end: false });
+        rs.on('end', resolve);
+      });
+      await fsp.unlink(seg.partPath).catch(() => {});
+    }
+    out.end();
+    await new Promise((resolve) => out.on('finish', resolve));
+  }
+
+  getState() {
+    return {
+      settings: this.getSettings(),
+      downloadDir: this.downloadDir,
+      tasks: [...this.tasks.values()].map((t) => this.serialize(t)),
+    };
+  }
+
+  serialize(t) {
+    let downloaded = t.downloadedBytes || 0;
+    let speed = 0;
+    let segments = [];
+    if (t.segments && t.segments.length) {
+      downloaded = t.segments.reduce((a, s) => a + (s.bytes || 0), 0);
+      speed = t.segments.reduce((a, s) => a + (s.speed || 0), 0);
+      segments = t.segments.map((s) => ({
+        index: s.index,
+        start: s.startOffset,
+        end: s.endOffset,
+        length: s.length,
+        bytes: s.bytes,
+        status: s.status,
+        speed: s.speed,
+      }));
+    }
+    return {
+      id: t.id,
+      url: t.url,
+      filename: t.filename,
+      status: t.status,
+      totalBytes: t.totalBytes || 0,
+      downloadedBytes: downloaded,
+      speed,
+      error: t.error,
+      streams: t.streams,
+      segments,
+      createdAt: t.createdAt,
+      updatedAt: t.updatedAt,
+      finishedAt: t.finishedAt,
+      finalPath: t.finalPath,
+    };
+  }
+
+  _persist() {
+    if (this._saveTimer) return;
+    this._saveTimer = setTimeout(async () => {
+      this._saveTimer = null;
+      const data = {
+        settings: this.getSettings(),
+        tasks: [...this.tasks.values()].map((t) => ({
+          id: t.id,
+          url: t.url,
+          filename: t.filename,
+          status: t.status,
+          totalBytes: t.totalBytes,
+          downloadedBytes: t.downloadedBytes,
+          error: t.error,
+          streams: t.streams,
+          createdAt: t.createdAt,
+          updatedAt: t.updatedAt,
+          finishedAt: t.finishedAt,
+          finalPath: t.finalPath,
+        })),
+      };
+      await fsp.writeFile(this.stateFile, JSON.stringify(data, null, 2)).catch(() => {});
+    }, 500);
+  }
+}
+
+module.exports = DownloadManager;

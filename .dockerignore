@@ -1,0 +1,7 @@
+node_modules
+downloads
+tasks.json
+data
+.git
+.gitignore
+README.md

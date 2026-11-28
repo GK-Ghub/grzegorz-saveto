@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SaveTo — Download Manager</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <h1>SaveTo</h1>
+        <span class="brand-sub">Download Manager</span>
+      </div>
+      <div class="global-actions">
+        <button class="btn ghost" data-action="pause-all">⏸ Pause All</button>
+        <button class="btn ghost" data-action="resume-all">▶ Resume All</button>
+        <button class="btn ghost" data-action="open-folder">📂 Open Folder</button>
+      </div>
+    </header>
+
+    <section class="settings-bar">
+      <label>
+        Streams per file
+        <input type="number" id="settings-streams" min="1" max="16" value="1" />
+      </label>
+      <label>
+        Concurrent files
+        <input type="number" id="settings-concurrent" min="1" max="8" value="1" />
+      </label>
+      <button class="btn primary" data-action="apply-settings">Apply</button>
+      <div class="settings-note">Streams = parallel connections per download. IPTV default is 1.</div>
+    </section>
+
+    <section class="add-bar">
+      <input type="text" id="add-url" placeholder="Stream URL (e.g. http://…/movie/….mkv)" />
+      <input type="text" id="add-filename" placeholder="Filename (optional)" />
+      <input type="number" id="add-streams" min="1" max="16" value="1" title="Streams" />
+      <button class="btn primary" data-action="add-download">+ Add Download</button>
+    </section>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="active">Active <span id="active-count">0</span></button>
+      <button class="tab" data-tab="finished">Finished <span id="finished-count">0</span></button>
+    </nav>
+
+    <main>
+      <div id="active-panel" class="panel">
+        <div id="active-list" class="task-list"></div>
+        <div id="active-empty" class="empty">No active downloads. Add a URL above, or send one from the IPTV app.</div>
+      </div>
+      <div id="finished-panel" class="panel hidden">
+        <div id="finished-list" class="task-list"></div>
+        <div id="finished-empty" class="empty">No finished downloads yet.</div>
+        <button class="btn ghost" data-action="clear-finished" id="clear-finished">Clear finished list</button>
+      </div>
+    </main>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

@@ -29,8 +29,33 @@
         Concurrent files
         <input type="number" id="settings-concurrent" min="1" max="8" value="1" />
       </label>
+
+      <label class="inline-check">
+        <input type="checkbox" id="settings-mimic" /> Mimic playback
+      </label>
+      <label>
+        Rate (KB/s)
+        <input type="number" id="settings-mimic-rate" min="0" value="400" />
+      </label>
+      <label>
+        Burst (MB)
+        <input type="number" id="settings-mimic-burst" min="0" value="20" />
+      </label>
+
+      <label class="inline-check">
+        <input type="checkbox" id="settings-schedule-enabled" /> Download hours
+      </label>
+      <label>
+        Start
+        <input type="time" id="settings-schedule-start" value="23:00" />
+      </label>
+      <label>
+        End
+        <input type="time" id="settings-schedule-end" value="07:00" />
+      </label>
+
       <button class="btn primary" data-action="apply-settings">Apply</button>
-      <div class="settings-note">Streams = parallel connections per download. IPTV default is 1.</div>
+      <div class="settings-note">Mimic playback: full speed for the initial burst, then throttled to the set rate (looks like real-time viewing). Download hours: only download inside this window; active downloads pause outside it.</div>
     </section>
 
     <section class="add-bar">

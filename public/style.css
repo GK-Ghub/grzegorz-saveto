@@ -89,6 +89,9 @@ body {
   width: 70px;
 }
 .settings-note { color: var(--faint); font-size: 0.78rem; }
+.settings-bar .inline-check { gap: 6px; cursor: pointer; }
+.settings-bar input[type='checkbox'] { width: auto; cursor: pointer; }
+.settings-bar input[type='time'] { width: auto; }
 
 .add-bar {
   display: flex;

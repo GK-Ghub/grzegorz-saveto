@@ -149,6 +149,12 @@ function render() {
 
   $('#settings-streams').value = state.settings.connectionsPerFile ?? 1;
   $('#settings-concurrent').value = state.settings.maxConcurrent ?? 1;
+  $('#settings-mimic').checked = state.settings.mode === 'mimic';
+  $('#settings-mimic-rate').value = Math.round((state.settings.mimicRate || 0) / 1024);
+  $('#settings-mimic-burst').value = Math.round((state.settings.mimicBurst || 0) / 1048576);
+  $('#settings-schedule-enabled').checked = !!state.settings.scheduleEnabled;
+  $('#settings-schedule-start').value = state.settings.scheduleStart || '23:00';
+  $('#settings-schedule-end').value = state.settings.scheduleEnd || '07:00';
 }
 
 async function refresh() {
@@ -177,6 +183,12 @@ async function doAction(action, id) {
         body: JSON.stringify({
           connectionsPerFile: parseInt($('#settings-streams').value) || 1,
           maxConcurrent: parseInt($('#settings-concurrent').value) || 1,
+          mode: $('#settings-mimic').checked ? 'mimic' : 'max',
+          mimicRate: (parseInt($('#settings-mimic-rate').value) || 0) * 1024,
+          mimicBurst: (parseInt($('#settings-mimic-burst').value) || 0) * 1048576,
+          scheduleEnabled: $('#settings-schedule-enabled').checked,
+          scheduleStart: $('#settings-schedule-start').value,
+          scheduleEnd: $('#settings-schedule-end').value,
         }),
       });
       showToast('Settings saved');

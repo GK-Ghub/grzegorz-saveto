@@ -100,6 +100,9 @@ class Segment {
     this._timer = null;
     this._lastBytes = 0;
     this._lastTime = Date.now();
+    this._windowStart = Date.now();
+    this._windowBytes = 0;
+    this._throttleTimer = null;
   }
 
   get partPath() {
@@ -151,6 +154,14 @@ class Segment {
     }
   }
 
+  _effectiveRateLimit() {
+    const t = this.task;
+    if (t.mode === 'mimic' && this.bytes >= (t.mimicBurst || 0)) {
+      return t.mimicRate || 0;
+    }
+    return 0;
+  }
+
   _open(rangeStart, rangeEnd) {
     this._issueRequest(this.task.url, rangeStart, rangeEnd, 0);
   }
@@ -195,6 +206,27 @@ class Segment {
 
       res.on('data', (chunk) => {
         this.bytes += chunk.length;
+        this._windowBytes += chunk.length;
+
+        // Mimic-playback throttling: full speed during the initial burst,
+        // then cap to the configured rate to look like real-time viewing.
+        const limit = this._effectiveRateLimit();
+        if (limit > 0) {
+          const elapsed = Date.now() - this._windowStart;
+          if (elapsed >= 1000) {
+            this._windowStart = Date.now();
+            this._windowBytes = 0;
+          } else if (this._windowBytes >= limit) {
+            res.pause();
+            const delay = 1000 - elapsed;
+            this._throttleTimer = setTimeout(() => {
+              this._windowStart = Date.now();
+              this._windowBytes = 0;
+              if (this.status === 'downloading') res.resume();
+            }, delay);
+          }
+        }
+
         if (this.ws && !this.ws.write(chunk)) {
           res.pause();
           this.ws.once('drain', () => res.resume());
@@ -256,18 +288,40 @@ class Segment {
       } catch {}
       this.ws = null;
     }
+    if (this._throttleTimer) {
+      clearTimeout(this._throttleTimer);
+      this._throttleTimer = null;
+    }
   }
 }
 
 class DownloadManager extends EventEmitter {
-  constructor({ downloadDir, stateFile, maxConcurrent = 1, connectionsPerFile = 1 }) {
+  constructor({
+    downloadDir,
+    stateFile,
+    maxConcurrent = 1,
+    connectionsPerFile = 1,
+    mode = 'mimic',
+    mimicRate = 409600,
+    mimicBurst = 20971520,
+    scheduleEnabled = false,
+    scheduleStart = '23:00',
+    scheduleEnd = '07:00',
+  }) {
     super();
     this.downloadDir = downloadDir;
     this.stateFile = stateFile;
     this.maxConcurrent = maxConcurrent;
     this.connectionsPerFile = connectionsPerFile;
+    this.mode = mode;
+    this.mimicRate = mimicRate;
+    this.mimicBurst = mimicBurst;
+    this.scheduleEnabled = scheduleEnabled;
+    this.scheduleStart = scheduleStart;
+    this.scheduleEnd = scheduleEnd;
     this.tasks = new Map();
     this._saveTimer = null;
+    this._scheduleTimer = null;
   }
 
   async init() {
@@ -277,6 +331,12 @@ class DownloadManager extends EventEmitter {
       if (saved.settings) {
         this.maxConcurrent = saved.settings.maxConcurrent || 1;
         this.connectionsPerFile = saved.settings.connectionsPerFile || 1;
+        this.mode = saved.settings.mode || this.mode;
+        this.mimicRate = saved.settings.mimicRate ?? this.mimicRate;
+        this.mimicBurst = saved.settings.mimicBurst ?? this.mimicBurst;
+        this.scheduleEnabled = !!saved.settings.scheduleEnabled;
+        this.scheduleStart = saved.settings.scheduleStart || this.scheduleStart;
+        this.scheduleEnd = saved.settings.scheduleEnd || this.scheduleEnd;
       }
       for (const t of saved.tasks || []) {
         if (t.status === 'downloading') t.status = 'paused';
@@ -287,6 +347,7 @@ class DownloadManager extends EventEmitter {
       }
     } catch {}
     this.schedule();
+    this._startScheduleTimer();
   }
 
   async _restoreProgress(task) {
@@ -308,12 +369,27 @@ class DownloadManager extends EventEmitter {
   }
 
   getSettings() {
-    return { maxConcurrent: this.maxConcurrent, connectionsPerFile: this.connectionsPerFile };
+    return {
+      maxConcurrent: this.maxConcurrent,
+      connectionsPerFile: this.connectionsPerFile,
+      mode: this.mode,
+      mimicRate: this.mimicRate,
+      mimicBurst: this.mimicBurst,
+      scheduleEnabled: this.scheduleEnabled,
+      scheduleStart: this.scheduleStart,
+      scheduleEnd: this.scheduleEnd,
+    };
   }
 
   setSettings(s) {
     if (s.maxConcurrent) this.maxConcurrent = Math.max(1, parseInt(s.maxConcurrent) || 1);
     if (s.connectionsPerFile) this.connectionsPerFile = Math.max(1, parseInt(s.connectionsPerFile) || 1);
+    if (s.mode === 'max' || s.mode === 'mimic') this.mode = s.mode;
+    if (s.mimicRate != null) this.mimicRate = Math.max(0, parseInt(s.mimicRate) || 0);
+    if (s.mimicBurst != null) this.mimicBurst = Math.max(0, parseInt(s.mimicBurst) || 0);
+    if (s.scheduleEnabled != null) this.scheduleEnabled = !!s.scheduleEnabled;
+    if (s.scheduleStart) this.scheduleStart = s.scheduleStart;
+    if (s.scheduleEnd) this.scheduleEnd = s.scheduleEnd;
     this._persist();
     this.emit('changed');
     this.schedule();
@@ -341,6 +417,10 @@ class DownloadManager extends EventEmitter {
       speed: 0,
       error: null,
       streams: Math.max(1, parseInt(streams) || this.connectionsPerFile),
+      mode: this.mode,
+      mimicRate: this.mimicRate,
+      mimicBurst: this.mimicBurst,
+      schedulePaused: false,
       segments: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -395,7 +475,51 @@ class DownloadManager extends EventEmitter {
     this.emit('changed');
   }
 
+  _parseTime(s) {
+    const parts = String(s || '0:00').split(':');
+    return (parseInt(parts[0], 10) || 0) * 60 + (parseInt(parts[1], 10) || 0);
+  }
+
+  _inScheduleWindow() {
+    if (!this.scheduleEnabled) return true;
+    const now = new Date();
+    const cur = now.getHours() * 60 + now.getMinutes();
+    const start = this._parseTime(this.scheduleStart);
+    const end = this._parseTime(this.scheduleEnd);
+    if (start === end) return true;
+    if (start < end) return cur >= start && cur < end;
+    return cur >= start || cur < end; // overnight window
+  }
+
+  _startScheduleTimer() {
+    if (this._scheduleTimer) return;
+    this._scheduleTimer = setInterval(() => {
+      const inWindow = this._inScheduleWindow();
+      if (!inWindow) {
+        for (const t of this.tasks.values()) {
+          if (t.status === 'downloading') {
+            t.segments.forEach((s) => s.pause());
+            t.downloadedBytes = t.segments.reduce((a, s) => a + s.bytes, 0);
+            t.status = 'paused';
+            t.schedulePaused = true;
+            t.updatedAt = Date.now();
+          }
+        }
+      } else {
+        for (const t of this.tasks.values()) {
+          if (t.schedulePaused && t.status === 'paused') {
+            t.status = 'queued';
+            t.schedulePaused = false;
+          }
+        }
+        this.schedule();
+      }
+    }, 30000);
+    if (this._scheduleTimer.unref) this._scheduleTimer.unref();
+  }
+
   schedule() {
+    if (this.scheduleEnabled && !this._inScheduleWindow()) return;
     const active = [...this.tasks.values()].filter((t) => t.status === 'downloading').length;
     if (active >= this.maxConcurrent) return;
     const next = [...this.tasks.values()].find((t) => t.status === 'queued');
@@ -425,6 +549,7 @@ class DownloadManager extends EventEmitter {
     if (['paused', 'error', 'stopped'].includes(task.status)) {
       task.status = 'queued';
       task.error = null;
+      task.schedulePaused = false;
       task.updatedAt = Date.now();
       this._persist();
       this.emit('changed');
@@ -588,6 +713,9 @@ class DownloadManager extends EventEmitter {
       speed,
       error: t.error,
       streams: t.streams,
+      mode: t.mode || 'max',
+      mimicRate: t.mimicRate || 0,
+      mimicBurst: t.mimicBurst || 0,
       segments,
       createdAt: t.createdAt,
       updatedAt: t.updatedAt,
@@ -611,6 +739,10 @@ class DownloadManager extends EventEmitter {
           downloadedBytes: t.downloadedBytes,
           error: t.error,
           streams: t.streams,
+          mode: t.mode,
+          mimicRate: t.mimicRate,
+          mimicBurst: t.mimicBurst,
+          schedulePaused: t.schedulePaused,
           createdAt: t.createdAt,
           updatedAt: t.updatedAt,
           finishedAt: t.finishedAt,

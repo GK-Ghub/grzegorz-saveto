@@ -49,7 +49,7 @@ function probe(url) {
     const attempt = (u, redirects) => {
       const mod = u.startsWith('https') ? https : http;
       const headers = {
-        'User-Agent': 'SaveTo/1.0',
+        'User-Agent': 'VLC/3.0.20 LibVLC/3.0.20',
         'Accept-Encoding': 'identity',
         Range: 'bytes=0-0',
       };
@@ -157,7 +157,7 @@ class Segment {
 
   _issueRequest(url, rangeStart, rangeEnd, redirects) {
     const mod = url.startsWith('https') ? https : http;
-    const headers = { 'User-Agent': 'SaveTo/1.0', 'Accept-Encoding': 'identity' };
+    const headers = { 'User-Agent': 'VLC/3.0.20 LibVLC/3.0.20', 'Accept-Encoding': 'identity' };
     const resume = rangeStart > 0 || rangeEnd != null;
     if (resume) headers['Range'] = `bytes=${rangeStart}-${rangeEnd != null ? rangeEnd : ''}`;
 

@@ -393,6 +393,7 @@ class DownloadManager extends EventEmitter {
     this._persist();
     this.emit('changed');
     this.schedule();
+    this._enforceSchedule();
   }
 
   addTask(url, { filename, streams } = {}) {
@@ -491,30 +492,41 @@ class DownloadManager extends EventEmitter {
     return cur >= start || cur < end; // overnight window
   }
 
+  _enforceSchedule() {
+    const inWindow = this._inScheduleWindow();
+    let changed = false;
+    if (!inWindow) {
+      for (const t of this.tasks.values()) {
+        if (t.status === 'downloading') {
+          t.segments.forEach((s) => s.pause());
+          t.downloadedBytes = t.segments.reduce((a, s) => a + s.bytes, 0);
+          t.status = 'paused';
+          t.schedulePaused = true;
+          t.updatedAt = Date.now();
+          changed = true;
+        }
+      }
+    } else {
+      for (const t of this.tasks.values()) {
+        if (t.schedulePaused && t.status === 'paused') {
+          t.status = 'queued';
+          t.schedulePaused = false;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this._persist();
+      this.emit('changed');
+      if (inWindow) this.schedule();
+    }
+  }
+
   _startScheduleTimer() {
     if (this._scheduleTimer) return;
     this._scheduleTimer = setInterval(() => {
-      const inWindow = this._inScheduleWindow();
-      if (!inWindow) {
-        for (const t of this.tasks.values()) {
-          if (t.status === 'downloading') {
-            t.segments.forEach((s) => s.pause());
-            t.downloadedBytes = t.segments.reduce((a, s) => a + s.bytes, 0);
-            t.status = 'paused';
-            t.schedulePaused = true;
-            t.updatedAt = Date.now();
-          }
-        }
-      } else {
-        for (const t of this.tasks.values()) {
-          if (t.schedulePaused && t.status === 'paused') {
-            t.status = 'queued';
-            t.schedulePaused = false;
-          }
-        }
-        this.schedule();
-      }
-    }, 30000);
+      this._enforceSchedule();
+    }, 15000);
     if (this._scheduleTimer.unref) this._scheduleTimer.unref();
   }
 

@@ -11,6 +11,9 @@ A standalone, generic, resumable download manager with parallel-stream support.
 - **Controls** — pause, resume, stop, remove, plus global pause-all / resume-all
 - **Finished tab** — history of completed downloads with file paths
 - **Persistent state** — tasks survive a restart (`tasks.json`), and partial files are kept for resume
+- **Auto-resume** — downloads that were running when the app restarted resume automatically
+- **Proper extensions** — the file extension is taken from the download URL when the given filename has none
+- **Organized folders** — in-progress parts live in `downloads/in_progress/`, finished files in `downloads/done/`
 - **External API** — the IPTV app sends download requests via `POST /api/download`
 
 ## Quick start
@@ -23,7 +26,11 @@ npm start
 
 Open http://localhost:8787
 
-Files are saved to `C:\Users\kuzma\Desktop\SaveTo\downloads\`.
+Files are saved to `C:\Users\kuzma\Desktop\SaveTo\downloads\done\` (partial downloads are kept in `downloads\in_progress\`).
+
+On startup, existing files are migrated automatically: finished files get the
+correct extension (derived from the URL) and are moved to `done/`, while
+in-progress `.part` files are moved to `in_progress/`.
 
 ## Settings
 

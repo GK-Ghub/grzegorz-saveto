@@ -97,8 +97,10 @@ app.post('/api/settings', (req, res) => {
 
 // --- Open downloads folder (Windows) ---
 app.post('/api/open-folder', (req, res) => {
+  const doneDir = path.join(DOWNLOAD_DIR, 'done');
+  require('fs').mkdirSync(doneDir, { recursive: true });
   if (process.platform === 'win32') {
-    exec(`explorer "${DOWNLOAD_DIR}"`, () => {});
+    exec(`explorer "${doneDir}"`, () => {});
   }
   res.json({ ok: true });
 });

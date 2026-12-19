@@ -12,7 +12,7 @@ COPY server.js ./
 COPY downloader.js ./
 COPY public ./public
 
-RUN mkdir -p /data/downloads
+RUN mkdir -p /data/downloads/done /data/downloads/in_progress
 VOLUME /data
 EXPOSE 8787
 

@@ -20,6 +20,51 @@ function sanitizeFilename(name) {
   );
 }
 
+function extFromUrl(url) {
+  try {
+    let base = path.basename(new URL(url).pathname);
+    try {
+      base = decodeURIComponent(base);
+    } catch {}
+    const ext = path.extname(base);
+    if (ext && /^\.[A-Za-z0-9]{1,10}$/.test(ext)) return ext.toLowerCase();
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function ensureExtension(filename, url) {
+  const ext = extFromUrl(url);
+  if (!ext) return filename;
+  if (path.extname(filename)) return filename;
+  return filename + ext;
+}
+
+async function pathExists(p) {
+  try {
+    await fsp.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function moveFile(src, dst) {
+  if (!src || src === dst) return;
+  if (!(await pathExists(src))) return;
+  if (await pathExists(dst)) {
+    await fsp.unlink(src).catch(() => {});
+    return;
+  }
+  try {
+    await fsp.rename(src, dst);
+  } catch {
+    await fsp.copyFile(src, dst);
+    await fsp.unlink(src).catch(() => {});
+  }
+}
+
 /**
  * Probe the server for total size and Range support using a single
  * `Range: bytes=0-0` request (returns 206 + Content-Range when supported).
@@ -106,9 +151,8 @@ class Segment {
   }
 
   get partPath() {
-    return this.task.streams > 1
-      ? `${this.task.finalPath}.part${this.index}`
-      : `${this.task.finalPath}.part`;
+    const base = path.join(this.manager.inProgressDir, this.task.filename);
+    return this.task.streams > 1 ? `${base}.part${this.index}` : `${base}.part`;
   }
 
   get length() {
@@ -193,10 +237,16 @@ class Segment {
       // Update total size when available
       if (res.statusCode === 206) {
         const m = (res.headers['content-range'] || '').match(/\/(\d+)$/);
-        if (m && !this.task.totalBytes) this.task.totalBytes = parseInt(m[1], 10);
+        if (m && !this.task.totalBytes) {
+          this.task.totalBytes = parseInt(m[1], 10);
+          this.manager._persist();
+        }
       } else if (res.statusCode === 200) {
         const len = parseInt(res.headers['content-length'], 10);
-        if (len > 0 && !this.task.totalBytes) this.task.totalBytes = len;
+        if (len > 0 && !this.task.totalBytes) {
+          this.task.totalBytes = len;
+          this.manager._persist();
+        }
         if (resume) this.bytes = 0; // server ignored Range, restart segment
       }
 
@@ -310,6 +360,8 @@ class DownloadManager extends EventEmitter {
   }) {
     super();
     this.downloadDir = downloadDir;
+    this.doneDir = path.join(downloadDir, 'done');
+    this.inProgressDir = path.join(downloadDir, 'in_progress');
     this.stateFile = stateFile;
     this.maxConcurrent = maxConcurrent;
     this.connectionsPerFile = connectionsPerFile;
@@ -322,9 +374,11 @@ class DownloadManager extends EventEmitter {
     this.tasks = new Map();
     this._saveTimer = null;
     this._scheduleTimer = null;
+    this._progressTimer = null;
   }
 
   async init() {
+    let savedTasks = [];
     try {
       const raw = await fsp.readFile(this.stateFile, 'utf8');
       const saved = JSON.parse(raw);
@@ -338,33 +392,128 @@ class DownloadManager extends EventEmitter {
         this.scheduleStart = saved.settings.scheduleStart || this.scheduleStart;
         this.scheduleEnd = saved.settings.scheduleEnd || this.scheduleEnd;
       }
-      for (const t of saved.tasks || []) {
-        if (t.status === 'downloading') t.status = 'paused';
-        t.segments = [];
-        t.speed = 0;
-        await this._restoreProgress(t);
-        this.tasks.set(t.id, t);
-      }
+      savedTasks = saved.tasks || [];
     } catch {}
+
+    await this._ensureDirs();
+
+    for (const t of savedTasks) {
+      if (t.status === 'downloading') t.status = 'queued';
+      t.segments = [];
+      t.speed = 0;
+      this.tasks.set(t.id, t);
+    }
+
+    await this._migrateTasks();
+
+    for (const t of this.tasks.values()) {
+      if (t.status === 'finished') {
+        if (t.totalBytes) t.downloadedBytes = t.totalBytes;
+      } else {
+        await this._restoreProgress(t);
+      }
+    }
+
+    this._persist();
     this.schedule();
     this._startScheduleTimer();
+    this._startProgressTimer();
+  }
+
+  async _ensureDirs() {
+    await fsp.mkdir(this.doneDir, { recursive: true });
+    await fsp.mkdir(this.inProgressDir, { recursive: true });
+  }
+
+  _startProgressTimer() {
+    if (this._progressTimer) return;
+    this._progressTimer = setInterval(() => this._persist(), 5000);
+    if (this._progressTimer.unref) this._progressTimer.unref();
+  }
+
+  async _migrateTasks() {
+    for (const task of this.tasks.values()) {
+      const newName = ensureExtension(task.filename, task.url);
+      const newFinal = path.join(this.doneDir, newName);
+      const oldName = path.basename(task.finalPath || task.filename);
+      const oldFinal = task.finalPath || path.join(this.downloadDir, oldName);
+
+      if (task.status === 'finished') {
+        await this._migrateFinishedFile(oldName, oldFinal, newName, newFinal);
+      } else {
+        await this._migratePartFiles(task, oldName, oldFinal, newName);
+      }
+
+      task.filename = newName;
+      task.finalPath = newFinal;
+    }
+  }
+
+  async _migrateFinishedFile(oldName, oldFinal, newName, newFinal) {
+    const candidates = [
+      oldFinal,
+      path.join(this.downloadDir, oldName),
+      path.join(this.downloadDir, newName),
+      path.join(this.doneDir, oldName),
+    ];
+    const seen = new Set();
+    let moved = false;
+    for (const src of candidates) {
+      if (!src || src === newFinal || seen.has(src)) continue;
+      seen.add(src);
+      if (!(await pathExists(src))) continue;
+      if (!moved) {
+        await moveFile(src, newFinal);
+        moved = true;
+      } else {
+        await fsp.unlink(src).catch(() => {});
+      }
+    }
+  }
+
+  async _migratePartFiles(task, oldName, oldFinal, newName) {
+    const suffixes = task.streams > 1
+      ? Array.from({ length: task.streams }, (_, i) => `.part${i}`)
+      : ['.part'];
+    const newBase = path.join(this.inProgressDir, newName);
+
+    for (const suffix of suffixes) {
+      const candidates = [
+        `${oldFinal}${suffix}`,
+        path.join(this.downloadDir, `${oldName}${suffix}`),
+        path.join(this.downloadDir, `${newName}${suffix}`),
+        path.join(this.inProgressDir, `${oldName}${suffix}`),
+      ];
+      const seen = new Set();
+      let moved = false;
+      for (const src of candidates) {
+        if (!src || src === `${newBase}${suffix}` || seen.has(src)) continue;
+        seen.add(src);
+        if (!(await pathExists(src))) continue;
+        if (!moved) {
+          await moveFile(src, `${newBase}${suffix}`);
+          moved = true;
+        } else {
+          await fsp.unlink(src).catch(() => {});
+        }
+      }
+    }
   }
 
   async _restoreProgress(task) {
     let total = 0;
-    try {
-      if (task.streams > 1) {
-        for (let i = 0; i < task.streams; i++) {
-          try {
-            total += (await fsp.stat(`${task.finalPath}.part${i}`)).size;
-          } catch {}
-        }
-      } else {
+    const partBase = path.join(this.inProgressDir, task.filename);
+    if (task.streams > 1) {
+      for (let i = 0; i < task.streams; i++) {
         try {
-          total = (await fsp.stat(`${task.finalPath}.part`)).size;
+          total += (await fsp.stat(`${partBase}.part${i}`)).size;
         } catch {}
       }
-    } catch {}
+    } else {
+      try {
+        total = (await fsp.stat(`${partBase}.part`)).size;
+      } catch {}
+    }
     task.downloadedBytes = total;
   }
 
@@ -407,6 +556,7 @@ class DownloadManager extends EventEmitter {
       }
     }
     base = sanitizeFilename(base);
+    base = ensureExtension(base, url);
 
     const task = {
       id,
@@ -426,7 +576,7 @@ class DownloadManager extends EventEmitter {
       createdAt: Date.now(),
       updatedAt: Date.now(),
       finishedAt: null,
-      finalPath: path.join(this.downloadDir, base),
+      finalPath: path.join(this.doneDir, base),
       retries: 0,
     };
     this.tasks.set(id, task);
@@ -590,13 +740,14 @@ class DownloadManager extends EventEmitter {
     if (task.status === 'downloading') task.segments.forEach((s) => s.pause());
 
     // Delete partial files
+    const partBase = path.join(this.inProgressDir, task.filename);
     const n = Math.max(task.streams, 1);
     if (n > 1) {
       for (let i = 0; i < n; i++) {
-        await fsp.unlink(`${task.finalPath}.part${i}`).catch(() => {});
+        await fsp.unlink(`${partBase}.part${i}`).catch(() => {});
       }
     }
-    await fsp.unlink(`${task.finalPath}.part`).catch(() => {});
+    await fsp.unlink(`${partBase}.part`).catch(() => {});
 
     if (deleteFile) {
       await fsp.unlink(task.finalPath).catch(() => {});
@@ -742,24 +893,29 @@ class DownloadManager extends EventEmitter {
       this._saveTimer = null;
       const data = {
         settings: this.getSettings(),
-        tasks: [...this.tasks.values()].map((t) => ({
-          id: t.id,
-          url: t.url,
-          filename: t.filename,
-          status: t.status,
-          totalBytes: t.totalBytes,
-          downloadedBytes: t.downloadedBytes,
-          error: t.error,
-          streams: t.streams,
-          mode: t.mode,
-          mimicRate: t.mimicRate,
-          mimicBurst: t.mimicBurst,
-          schedulePaused: t.schedulePaused,
-          createdAt: t.createdAt,
-          updatedAt: t.updatedAt,
-          finishedAt: t.finishedAt,
-          finalPath: t.finalPath,
-        })),
+        tasks: [...this.tasks.values()].map((t) => {
+          const liveBytes = t.segments && t.segments.length
+            ? t.segments.reduce((a, s) => a + (s.bytes || 0), 0)
+            : null;
+          return {
+            id: t.id,
+            url: t.url,
+            filename: t.filename,
+            status: t.status,
+            totalBytes: t.totalBytes,
+            downloadedBytes: liveBytes != null ? liveBytes : t.downloadedBytes,
+            error: t.error,
+            streams: t.streams,
+            mode: t.mode,
+            mimicRate: t.mimicRate,
+            mimicBurst: t.mimicBurst,
+            schedulePaused: t.schedulePaused,
+            createdAt: t.createdAt,
+            updatedAt: t.updatedAt,
+            finishedAt: t.finishedAt,
+            finalPath: t.finalPath,
+          };
+        }),
       };
       await fsp.writeFile(this.stateFile, JSON.stringify(data, null, 2)).catch(() => {});
     }, 500);

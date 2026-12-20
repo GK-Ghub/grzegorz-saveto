@@ -63,6 +63,14 @@ async function moveFile(src, dst) {
     await fsp.copyFile(src, dst);
     await fsp.unlink(src).catch(() => {});
   }
+  return dst;
+}
+
+function fmtBytes(n) {
+  if (n == null || isNaN(n) || n === 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(n) / Math.log(1024));
+  return (n / Math.pow(1024, i)).toFixed(i ? 1 : 0) + ' ' + units[i];
 }
 
 /**
@@ -216,20 +224,23 @@ class Segment {
     const resume = rangeStart > 0 || rangeEnd != null;
     if (resume) headers['Range'] = `bytes=${rangeStart}-${rangeEnd != null ? rangeEnd : ''}`;
 
-    this.req = mod.get(url, { headers }, (res) => {
+    const req = mod.get(url, { headers }, (res) => {
       // Follow redirects (e.g. 302 to a CDN / signed URL)
       if (isRedirect(res.statusCode) && res.headers.location && redirects < 5) {
         res.resume();
         this.req = null;
+        this.manager._log('info', `${this.task.filename}: HTTP ${res.statusCode} redirect -> ${res.headers.location}`);
         this._issueRequest(resolveRedirect(res.headers.location, url), rangeStart, rangeEnd, redirects + 1);
         return;
       }
 
       if (res.statusCode === 416) {
+        this.manager._log('info', `${this.task.filename}: HTTP 416 (already complete), finalizing`);
         this._done();
         return;
       }
       if (res.statusCode !== 206 && res.statusCode !== 200) {
+        this.manager._log('warn', `${this.task.filename}: HTTP ${res.statusCode} from ${url}`);
         this._fail(new Error(`HTTP ${res.statusCode}`));
         return;
       }
@@ -253,6 +264,8 @@ class Segment {
       const flags = res.statusCode === 200 && resume ? 'w' : 'a';
       this.ws = fs.createWriteStream(this.partPath, { flags });
       this.status = 'downloading';
+
+      this.manager._log('info', `${this.task.filename}: HTTP ${res.statusCode}${res.headers['content-length'] ? ' content-length=' + res.headers['content-length'] : ''}${this.task.totalBytes ? ' total=' + this.task.totalBytes : ''}${resume ? ' resume-from=' + this.bytes : ''}`);
 
       res.on('data', (chunk) => {
         this.bytes += chunk.length;
@@ -290,7 +303,12 @@ class Segment {
       res.on('error', (err) => this._fail(err));
     });
 
-    this.req.on('error', (err) => this._fail(err));
+    this.req = req;
+    req.setTimeout(60000, () => {
+      this.manager._log('warn', `${this.task.filename}: no data for 60s, aborting`);
+      req.destroy(new Error('idle timeout (60s)'));
+    });
+    req.on('error', (err) => this._fail(err));
   }
 
   _done() {
@@ -305,8 +323,10 @@ class Segment {
     if (this.status === 'paused') return;
     if (this.task.status !== 'downloading') return;
     this._cleanup();
+    const msg = (err && err.message) || String(err);
     if (this.retries < 3) {
       this.retries++;
+      this.manager._log('warn', `${this.task.filename}: segment ${this.index} failed (${msg}), retry ${this.retries}/3`);
       const delay = 1000 * this.retries;
       setTimeout(() => {
         if (this.task.status === 'downloading') this.start().catch(() => {});
@@ -357,12 +377,14 @@ class DownloadManager extends EventEmitter {
     scheduleEnabled = false,
     scheduleStart = '23:00',
     scheduleEnd = '07:00',
+    logger = null,
   }) {
     super();
     this.downloadDir = downloadDir;
     this.doneDir = path.join(downloadDir, 'done');
     this.inProgressDir = path.join(downloadDir, 'in_progress');
     this.stateFile = stateFile;
+    this.logger = logger || { info() {}, warn() {}, error() {} };
     this.maxConcurrent = maxConcurrent;
     this.connectionsPerFile = connectionsPerFile;
     this.mode = mode;
@@ -375,6 +397,11 @@ class DownloadManager extends EventEmitter {
     this._saveTimer = null;
     this._scheduleTimer = null;
     this._progressTimer = null;
+    this._progressLogTimer = null;
+  }
+
+  _log(level, msg) {
+    if (this.logger && this.logger[level]) this.logger[level](msg);
   }
 
   async init() {
@@ -418,6 +445,8 @@ class DownloadManager extends EventEmitter {
     this.schedule();
     this._startScheduleTimer();
     this._startProgressTimer();
+    this._startProgressLogTimer();
+    this._log('info', `Loaded ${this.tasks.size} task(s); schedule ${this.scheduleEnabled ? `ON (${this.scheduleStart}-${this.scheduleEnd})` : 'OFF'}; mode ${this.mode}; maxConcurrent ${this.maxConcurrent}; connectionsPerFile ${this.connectionsPerFile}`);
   }
 
   async _ensureDirs() {
@@ -429,6 +458,23 @@ class DownloadManager extends EventEmitter {
     if (this._progressTimer) return;
     this._progressTimer = setInterval(() => this._persist(), 5000);
     if (this._progressTimer.unref) this._progressTimer.unref();
+  }
+
+  _startProgressLogTimer() {
+    if (this._progressLogTimer) return;
+    this._progressLogTimer = setInterval(() => this._logProgress(), 30000);
+    if (this._progressLogTimer.unref) this._progressLogTimer.unref();
+  }
+
+  _logProgress() {
+    for (const t of this.tasks.values()) {
+      if (t.status !== 'downloading' || !t.segments || !t.segments.length) continue;
+      const bytes = t.segments.reduce((a, s) => a + (s.bytes || 0), 0);
+      const speed = t.segments.reduce((a, s) => a + (s.speed || 0), 0);
+      const total = t.totalBytes;
+      const pct = total ? Math.round((bytes / total) * 1000) / 10 : null;
+      this._log('info', `${t.filename}: ${fmtBytes(bytes)}${total ? '/' + fmtBytes(total) : ''}${pct != null ? ' (' + pct + '%)' : ''}${speed > 0 ? ' @ ' + fmtBytes(speed) + '/s' : ''}`);
+    }
   }
 
   async _migrateTasks() {
@@ -463,7 +509,8 @@ class DownloadManager extends EventEmitter {
       seen.add(src);
       if (!(await pathExists(src))) continue;
       if (!moved) {
-        await moveFile(src, newFinal);
+        const dst = await moveFile(src, newFinal);
+        if (dst) this._log('info', `Migration: ${src} -> ${dst}`);
         moved = true;
       } else {
         await fsp.unlink(src).catch(() => {});
@@ -491,7 +538,8 @@ class DownloadManager extends EventEmitter {
         seen.add(src);
         if (!(await pathExists(src))) continue;
         if (!moved) {
-          await moveFile(src, `${newBase}${suffix}`);
+          const dst = await moveFile(src, `${newBase}${suffix}`);
+          if (dst) this._log('info', `Migration: ${src} -> ${dst}`);
           moved = true;
         } else {
           await fsp.unlink(src).catch(() => {});
@@ -539,6 +587,7 @@ class DownloadManager extends EventEmitter {
     if (s.scheduleEnabled != null) this.scheduleEnabled = !!s.scheduleEnabled;
     if (s.scheduleStart) this.scheduleStart = s.scheduleStart;
     if (s.scheduleEnd) this.scheduleEnd = s.scheduleEnd;
+    this._log('info', `Settings: download hours ${this.scheduleEnabled ? `ON (${this.scheduleStart}-${this.scheduleEnd})` : 'OFF'}; mode ${this.mode}; rate ${this.mimicRate} B/s; burst ${this.mimicBurst} B; maxConcurrent ${this.maxConcurrent}; connectionsPerFile ${this.connectionsPerFile}`);
     this._persist();
     this.emit('changed');
     this.schedule();
@@ -574,12 +623,14 @@ class DownloadManager extends EventEmitter {
       schedulePaused: false,
       segments: [],
       createdAt: Date.now(),
+      startedAt: null,
       updatedAt: Date.now(),
       finishedAt: null,
       finalPath: path.join(this.doneDir, base),
       retries: 0,
     };
     this.tasks.set(id, task);
+    this._log('info', `Queued "${base}" (${url}) id=${id}`);
     this._persist();
     this.schedule();
     this.emit('changed');
@@ -589,9 +640,12 @@ class DownloadManager extends EventEmitter {
   async startTask(task) {
     task.status = 'downloading';
     task.error = null;
+    task.startedAt = task.startedAt || Date.now();
     task.updatedAt = Date.now();
 
     let streams = task.streams;
+
+    this._log('info', `Start "${task.filename}" streams=${streams} mode=${task.mode || this.mode}`);
 
     if (streams > 1) {
       const { total, supportsRange } = await probe(task.url);
@@ -645,6 +699,8 @@ class DownloadManager extends EventEmitter {
   _enforceSchedule() {
     const inWindow = this._inScheduleWindow();
     let changed = false;
+    let pausedCount = 0;
+    let resumedCount = 0;
     if (!inWindow) {
       for (const t of this.tasks.values()) {
         if (t.status === 'downloading') {
@@ -654,16 +710,20 @@ class DownloadManager extends EventEmitter {
           t.schedulePaused = true;
           t.updatedAt = Date.now();
           changed = true;
+          pausedCount++;
         }
       }
+      if (pausedCount) this._log('info', `Download hours: outside window (${this.scheduleStart}-${this.scheduleEnd}), pausing ${pausedCount} download(s)`);
     } else {
       for (const t of this.tasks.values()) {
         if (t.schedulePaused && t.status === 'paused') {
           t.status = 'queued';
           t.schedulePaused = false;
           changed = true;
+          resumedCount++;
         }
       }
+      if (resumedCount) this._log('info', `Download hours: inside window, resuming ${resumedCount} download(s)`);
     }
     if (changed) {
       this._persist();
@@ -793,6 +853,7 @@ class DownloadManager extends EventEmitter {
     });
     task.status = 'error';
     task.error = (err && err.message) || 'Download failed';
+    this._log('error', `Download failed: "${task.filename}" — ${task.error}`);
     task.downloadedBytes = task.segments.reduce((a, s) => a + s.bytes, 0);
     task.updatedAt = Date.now();
     this._persist();
@@ -815,9 +876,13 @@ class DownloadManager extends EventEmitter {
       task.finishedAt = Date.now();
       task.downloadedBytes = task.totalBytes || task.downloadedBytes;
       task.error = null;
+      const secs = task.startedAt ? Math.round((task.finishedAt - task.startedAt) / 1000) : null;
+      const avg = secs && secs > 0 ? fmtBytes(task.downloadedBytes / secs) + '/s' : '';
+      this._log('info', `Finished: "${task.filename}" -> ${task.finalPath} (${fmtBytes(task.downloadedBytes)}${secs != null ? ' in ' + secs + 's' : ''}${avg ? ' avg ' + avg : ''})`);
     } catch (err) {
       task.status = 'error';
       task.error = 'Finalize failed: ' + err.message;
+      this._log('error', `Finalize failed: "${task.filename}" — ${err.message}`);
     }
     task.segments = [];
     task.updatedAt = Date.now();

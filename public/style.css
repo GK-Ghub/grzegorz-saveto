@@ -142,6 +142,27 @@ main { padding: 20px 24px; }
   font-size: 0.95rem;
 }
 
+.panel-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 14px;
+}
+
+.logs-content {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  font-family: 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 72vh;
+  overflow-y: auto;
+}
+
 .task {
   background: var(--card);
   border: 1px solid var(--border);

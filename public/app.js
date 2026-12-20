@@ -133,6 +133,14 @@ function escapeHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
+function syncInput(el, value) {
+  if (document.activeElement !== el) el.value = value;
+}
+
+function syncCheck(el, checked) {
+  if (document.activeElement !== el) el.checked = checked;
+}
+
 function render() {
   const active = state.tasks.filter((t) => t.status !== 'finished');
   const finished = state.tasks.filter((t) => t.status === 'finished');
@@ -147,14 +155,14 @@ function render() {
   $('#finished-empty').style.display = finished.length ? 'none' : 'block';
   $('#clear-finished').style.display = finished.length ? 'inline-block' : 'none';
 
-  $('#settings-streams').value = state.settings.connectionsPerFile ?? 1;
-  $('#settings-concurrent').value = state.settings.maxConcurrent ?? 1;
-  $('#settings-mimic').checked = state.settings.mode === 'mimic';
-  $('#settings-mimic-rate').value = Math.round((state.settings.mimicRate || 0) / 1024);
-  $('#settings-mimic-burst').value = Math.round((state.settings.mimicBurst || 0) / 1048576);
-  $('#settings-schedule-enabled').checked = !!state.settings.scheduleEnabled;
-  $('#settings-schedule-start').value = state.settings.scheduleStart || '23:00';
-  $('#settings-schedule-end').value = state.settings.scheduleEnd || '07:00';
+  syncInput($('#settings-streams'), state.settings.connectionsPerFile ?? 1);
+  syncInput($('#settings-concurrent'), state.settings.maxConcurrent ?? 1);
+  syncCheck($('#settings-mimic'), state.settings.mode === 'mimic');
+  syncInput($('#settings-mimic-rate'), Math.round((state.settings.mimicRate || 0) / 1024));
+  syncInput($('#settings-mimic-burst'), Math.round((state.settings.mimicBurst || 0) / 1048576));
+  syncCheck($('#settings-schedule-enabled'), !!state.settings.scheduleEnabled);
+  syncInput($('#settings-schedule-start'), state.settings.scheduleStart || '23:00');
+  syncInput($('#settings-schedule-end'), state.settings.scheduleEnd || '07:00');
 }
 
 async function refresh() {
@@ -163,6 +171,18 @@ async function refresh() {
     render();
   } catch (err) {
     // server briefly unavailable — keep last state
+  }
+}
+
+async function refreshLogs() {
+  if (currentTab !== 'logs') return;
+  try {
+    const res = await api('/api/logs?lines=200');
+    const el = $('#logs-content');
+    el.textContent = res.lines.join('\n');
+    el.scrollTop = el.scrollHeight;
+  } catch (err) {
+    // ignore — retry on next tick
   }
 }
 
@@ -227,7 +247,11 @@ document.addEventListener('click', (e) => {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
   $('#active-panel').classList.toggle('hidden', currentTab !== 'active');
   $('#finished-panel').classList.toggle('hidden', currentTab !== 'finished');
+  $('#logs-panel').classList.toggle('hidden', currentTab !== 'logs');
+  refreshLogs();
 });
 
 refresh();
+refreshLogs();
 setInterval(refresh, 1000);
+setInterval(refreshLogs, 3000);

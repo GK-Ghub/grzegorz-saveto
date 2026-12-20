@@ -68,6 +68,7 @@
     <nav class="tabs">
       <button class="tab active" data-tab="active">Active <span id="active-count">0</span></button>
       <button class="tab" data-tab="finished">Finished <span id="finished-count">0</span></button>
+      <button class="tab" data-tab="logs">Logs</button>
     </nav>
 
     <main>
@@ -76,9 +77,14 @@
         <div id="active-empty" class="empty">No active downloads. Add a URL above, or send one from the IPTV app.</div>
       </div>
       <div id="finished-panel" class="panel hidden">
+        <div class="panel-toolbar">
+          <button class="btn ghost" data-action="clear-finished" id="clear-finished">Remove all from list (keep files)</button>
+        </div>
         <div id="finished-list" class="task-list"></div>
         <div id="finished-empty" class="empty">No finished downloads yet.</div>
-        <button class="btn ghost" data-action="clear-finished" id="clear-finished">Clear finished list</button>
+      </div>
+      <div id="logs-panel" class="panel hidden">
+        <pre id="logs-content" class="logs-content">Loading logs…</pre>
       </div>
     </main>
 

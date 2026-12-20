@@ -14,6 +14,7 @@ A standalone, generic, resumable download manager with parallel-stream support.
 - **Auto-resume** — downloads that were running when the app restarted resume automatically
 - **Proper extensions** — the file extension is taken from the download URL when the given filename has none
 - **Organized folders** — in-progress parts live in `downloads/in_progress/`, finished files in `downloads/done/`
+- **Activity log** — every request, response, schedule change, transfer rate and error is written to `saveto.log` and shown in the **Logs** tab
 - **External API** — the IPTV app sends download requests via `POST /api/download`
 
 ## Quick start
@@ -32,6 +33,13 @@ On startup, existing files are migrated automatically: finished files get the
 correct extension (derived from the URL) and are moved to `done/`, while
 in-progress `.part` files are moved to `in_progress/`.
 
+## Logs
+
+A detailed activity log is written to `saveto.log` in the data directory and is
+viewable in the **Logs** tab of the UI (or `GET /api/logs?lines=200`). It records
+download requests, server responses (HTTP codes, content-length, redirects),
+start/stop reasons (e.g. download-hours window), transfer rates, and errors.
+
 ## Settings
 
 | Setting | Default | Meaning |
@@ -44,6 +52,7 @@ in-progress `.part` files are moved to `in_progress/`.
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/state` | Full state (settings + tasks) |
+| GET | `/api/logs?lines=200` | Recent activity log lines |
 | POST | `/api/download` | Add a download `{ url, filename?, streams? }` |
 | POST | `/api/tasks/:id/pause` | Pause a task |
 | POST | `/api/tasks/:id/resume` | Resume a task |

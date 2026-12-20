@@ -156,6 +156,10 @@ class Segment {
     this._windowStart = Date.now();
     this._windowBytes = 0;
     this._throttleTimer = null;
+    this.res = null;
+    this._pausedForThrottle = false;
+    this._pausedForBackpressure = false;
+    this._flowPaused = false;
   }
 
   get partPath() {
@@ -207,11 +211,23 @@ class Segment {
   }
 
   _effectiveRateLimit() {
-    const t = this.task;
-    if (t.mode === 'mimic' && this.bytes >= (t.mimicBurst || 0)) {
-      return t.mimicRate || 0;
+    const m = this.manager;
+    if (m.mode === 'mimic' && this.bytes >= (m.mimicBurst || 0)) {
+      return m.mimicRate || 0;
     }
     return 0;
+  }
+
+  _updateFlow() {
+    if (!this.res || this.status !== 'downloading') return;
+    const wantPause = this._pausedForThrottle || this._pausedForBackpressure;
+    if (wantPause && !this._flowPaused) {
+      this._flowPaused = true;
+      this.res.pause();
+    } else if (!wantPause && this._flowPaused) {
+      this._flowPaused = false;
+      this.res.resume();
+    }
   }
 
   _open(rangeStart, rangeEnd) {
@@ -267,6 +283,8 @@ class Segment {
 
       this.manager._log('info', `${this.task.filename}: HTTP ${res.statusCode}${res.headers['content-length'] ? ' content-length=' + res.headers['content-length'] : ''}${this.task.totalBytes ? ' total=' + this.task.totalBytes : ''}${resume ? ' resume-from=' + this.bytes : ''}`);
 
+      this.res = res;
+
       res.on('data', (chunk) => {
         this.bytes += chunk.length;
         this._windowBytes += chunk.length;
@@ -279,21 +297,32 @@ class Segment {
           if (elapsed >= 1000) {
             this._windowStart = Date.now();
             this._windowBytes = 0;
-          } else if (this._windowBytes >= limit) {
-            res.pause();
+          } else if (this._windowBytes >= limit && !this._pausedForThrottle) {
+            this._pausedForThrottle = true;
             const delay = 1000 - elapsed;
+            clearTimeout(this._throttleTimer);
             this._throttleTimer = setTimeout(() => {
+              this._pausedForThrottle = false;
               this._windowStart = Date.now();
               this._windowBytes = 0;
-              if (this.status === 'downloading') res.resume();
+              this._updateFlow();
             }, delay);
           }
         }
 
-        if (this.ws && !this.ws.write(chunk)) {
-          res.pause();
-          this.ws.once('drain', () => res.resume());
+        // Backpressure from the file writer.
+        if (this.ws) {
+          const ok = this.ws.write(chunk);
+          if (!ok && !this._pausedForBackpressure) {
+            this._pausedForBackpressure = true;
+            this.ws.once('drain', () => {
+              this._pausedForBackpressure = false;
+              this._updateFlow();
+            });
+          }
         }
+
+        this._updateFlow();
       });
       res.on('end', () => {
         const ws = this.ws;
@@ -362,6 +391,10 @@ class Segment {
       clearTimeout(this._throttleTimer);
       this._throttleTimer = null;
     }
+    this.res = null;
+    this._pausedForThrottle = false;
+    this._pausedForBackpressure = false;
+    this._flowPaused = false;
   }
 }
 
@@ -587,6 +620,13 @@ class DownloadManager extends EventEmitter {
     if (s.scheduleEnabled != null) this.scheduleEnabled = !!s.scheduleEnabled;
     if (s.scheduleStart) this.scheduleStart = s.scheduleStart;
     if (s.scheduleEnd) this.scheduleEnd = s.scheduleEnd;
+    for (const t of this.tasks.values()) {
+      if (t.status !== 'finished') {
+        t.mode = this.mode;
+        t.mimicRate = this.mimicRate;
+        t.mimicBurst = this.mimicBurst;
+      }
+    }
     this._log('info', `Settings: download hours ${this.scheduleEnabled ? `ON (${this.scheduleStart}-${this.scheduleEnd})` : 'OFF'}; mode ${this.mode}; rate ${this.mimicRate} B/s; burst ${this.mimicBurst} B; maxConcurrent ${this.maxConcurrent}; connectionsPerFile ${this.connectionsPerFile}`);
     this._persist();
     this.emit('changed');

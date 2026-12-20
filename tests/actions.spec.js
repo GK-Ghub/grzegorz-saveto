@@ -157,6 +157,28 @@ test('pause all and resume all', async ({ page }) => {
   await expect(card.locator('.status-badge')).toHaveText(/downloading|finished/);
 });
 
+test('mimic playback throttles download speed', async ({ page }) => {
+  // Enable mimic mode with a low rate via the UI (auto-applies on change).
+  await page.check('#settings-mimic');
+  await page.fill('#settings-mimic-rate', '100');
+  await page.fill('#settings-mimic-burst', '0');
+  await page.locator('#settings-mimic-burst').blur();
+
+  await expect.poll(async () => {
+    const st = await (await fetch(`${BASE}/api/state`)).json();
+    return `${st.settings.mode}|${st.settings.mimicRate}|${st.settings.mimicBurst}`;
+  }).toBe('mimic|102400|0');
+
+  const t0 = Date.now();
+  await addDownload(page, `${MOCK}/file.mkv`, 'Mimic Test');
+  await page.click('[data-tab="finished"]');
+  await expect(taskCard(page, 'Mimic Test.mkv').locator('.status-badge')).toHaveText('finished');
+  const elapsed = (Date.now() - t0) / 1000;
+
+  // 512 KB at ~100 KB/s should take several seconds (full speed is <1s).
+  expect(elapsed).toBeGreaterThan(2.5);
+});
+
 test('remove from list keeps the file', async ({ page }) => {
   await addDownload(page, `${MOCK}/file.mkv`, 'Keep Me');
   await page.click('[data-tab="finished"]');

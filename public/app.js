@@ -186,6 +186,29 @@ async function refreshLogs() {
   }
 }
 
+function readSettings() {
+  return {
+    connectionsPerFile: parseInt($('#settings-streams').value) || 1,
+    maxConcurrent: parseInt($('#settings-concurrent').value) || 1,
+    mode: $('#settings-mimic').checked ? 'mimic' : 'max',
+    mimicRate: (parseInt($('#settings-mimic-rate').value) || 0) * 1024,
+    mimicBurst: (parseInt($('#settings-mimic-burst').value) || 0) * 1048576,
+    scheduleEnabled: $('#settings-schedule-enabled').checked,
+    scheduleStart: $('#settings-schedule-start').value,
+    scheduleEnd: $('#settings-schedule-end').value,
+  };
+}
+
+async function applySettings() {
+  try {
+    await api('/api/settings', { method: 'POST', body: JSON.stringify(readSettings()) });
+    showToast('Settings saved');
+  } catch (err) {
+    showToast('Settings failed: ' + err.message);
+  }
+  refresh();
+}
+
 async function doAction(action, id) {
   try {
     if (action === 'pause') await api(`/api/tasks/${id}/pause`, { method: 'POST' });
@@ -198,20 +221,7 @@ async function doAction(action, id) {
     else if (action === 'clear-finished') await api('/api/clear-finished', { method: 'POST' });
     else if (action === 'open-folder') await api('/api/open-folder', { method: 'POST' });
     else if (action === 'apply-settings') {
-      await api('/api/settings', {
-        method: 'POST',
-        body: JSON.stringify({
-          connectionsPerFile: parseInt($('#settings-streams').value) || 1,
-          maxConcurrent: parseInt($('#settings-concurrent').value) || 1,
-          mode: $('#settings-mimic').checked ? 'mimic' : 'max',
-          mimicRate: (parseInt($('#settings-mimic-rate').value) || 0) * 1024,
-          mimicBurst: (parseInt($('#settings-mimic-burst').value) || 0) * 1048576,
-          scheduleEnabled: $('#settings-schedule-enabled').checked,
-          scheduleStart: $('#settings-schedule-start').value,
-          scheduleEnd: $('#settings-schedule-end').value,
-        }),
-      });
-      showToast('Settings saved');
+      await applySettings();
     } else if (action === 'add-download') {
       const url = $('#add-url').value.trim();
       if (!url) return showToast('Enter a URL');
@@ -238,6 +248,10 @@ document.addEventListener('click', (e) => {
   if (!btn) return;
   const { action, id } = btn.dataset;
   doAction(action, id);
+});
+
+document.querySelectorAll('.settings-bar input').forEach((el) => {
+  el.addEventListener('change', () => applySettings());
 });
 
 document.addEventListener('click', (e) => {

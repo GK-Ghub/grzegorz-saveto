@@ -14,6 +14,7 @@ A standalone, generic, resumable download manager with parallel-stream support.
 - **Auto-resume** — downloads that were running when the app restarted resume automatically
 - **Proper extensions** — the file extension is taken from the download URL when the given filename has none
 - **Organized folders** — in-progress parts live in `downloads/in_progress/`, finished files in `downloads/done/`
+- **Auto-apply settings** — changes to streams, download hours, mimic mode, etc. apply immediately on change (no separate Apply step)
 - **Activity log** — every request, response, schedule change, transfer rate and error is written to `saveto.log` and shown in the **Logs** tab
 - **External API** — the IPTV app sends download requests via `POST /api/download`
 
@@ -64,3 +65,15 @@ start/stop reasons (e.g. download-hours window), transfer rates, and errors.
 | POST | `/api/settings` | Update settings |
 
 The IPTV app sends download requests to `http://localhost:8787/api/download`.
+
+## Tests
+
+End-to-end tests use Playwright (Chromium) and cover the download flow and every
+UI action (add, pause/resume, stop, pause-all/resume-all, remove-keeps-file,
+delete-file, clear-finished-keeps-files, download-hours toggle, logs).
+
+```bash
+npm install
+npx playwright install chromium
+npm test
+```

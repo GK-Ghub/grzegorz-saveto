@@ -1,0 +1,215 @@
+'use strict';
+
+const { test, expect } = require('@playwright/test');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const {
+  createMockDownloadServer,
+  listen,
+  startApp,
+  waitFor,
+} = require('./helpers/servers');
+
+const APP_PORT = 8790;
+const MOCK_PORT = 8791;
+const BASE = `http://127.0.0.1:${APP_PORT}`;
+const MOCK = `http://127.0.0.1:${MOCK_PORT}`;
+
+let dataDir;
+let appProc;
+let mockServer;
+
+function pad(n) {
+  return String(n).padStart(2, '0');
+}
+
+function hm(ms) {
+  const d = new Date(ms);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function taskCard(page, nameSubstr) {
+  return page.locator('.task', { has: page.locator('.task-name', { hasText: nameSubstr }) });
+}
+
+async function resetApp() {
+  const st = await (await fetch(`${BASE}/api/state`)).json();
+  for (const t of st.tasks) {
+    await fetch(`${BASE}/api/tasks/${t.id}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deleteFile: true }),
+    });
+  }
+  await fetch(`${BASE}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      maxConcurrent: 1,
+      connectionsPerFile: 1,
+      mode: 'max',
+      mimicRate: 0,
+      mimicBurst: 0,
+      scheduleEnabled: false,
+      scheduleStart: '23:00',
+      scheduleEnd: '07:00',
+    }),
+  });
+}
+
+async function addDownload(page, url, filename) {
+  await page.fill('#add-url', url);
+  if (filename) await page.fill('#add-filename', filename);
+  await page.click('[data-action="add-download"]');
+  // Wait for the add to complete (the app clears the URL field afterwards).
+  await expect(page.locator('#add-url')).toHaveValue('');
+}
+
+test.beforeAll(async () => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saveto-e2e-'));
+  mockServer = createMockDownloadServer();
+  await listen(mockServer, MOCK_PORT);
+  appProc = startApp({ port: APP_PORT, dataDir });
+  await waitFor(`${BASE}/api/state`);
+});
+
+test.afterAll(async () => {
+  if (appProc) appProc.kill();
+  if (mockServer) mockServer.close();
+  try {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  } catch {}
+});
+
+test.beforeEach(async ({ page }) => {
+  await resetApp();
+  await page.goto(BASE);
+});
+
+test('download completes and lands in done/ with the correct extension', async ({ page }) => {
+  await addDownload(page, `${MOCK}/file.mkv`, 'My Test Movie');
+  await page.click('[data-tab="finished"]');
+  const card = taskCard(page, 'My Test Movie.mkv');
+  await expect(card.locator('.status-badge')).toHaveText('finished');
+
+  const doneFile = path.join(dataDir, 'downloads', 'done', 'My Test Movie.mkv');
+  await expect.poll(() => fs.existsSync(doneFile)).toBe(true);
+  expect(fs.statSync(doneFile).size).toBe(512 * 1024);
+});
+
+test('add download without filename derives name from URL', async ({ page }) => {
+  await addDownload(page, `${MOCK}/file.mkv`);
+  await page.click('[data-tab="finished"]');
+  const card = taskCard(page, 'file.mkv');
+  await expect(card.locator('.status-badge')).toHaveText('finished');
+});
+
+test('unchecking Download hours auto-applies and starts a queued download', async ({ page }) => {
+  // Put the schedule window in the past so "now" is always outside it.
+  const start = hm(Date.now() - 2 * 3600 * 1000);
+  const end = hm(Date.now() - 1 * 3600 * 1000);
+  await fetch(`${BASE}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scheduleEnabled: true, scheduleStart: start, scheduleEnd: end }),
+  });
+
+  await addDownload(page, `${MOCK}/file.mkv`, 'Scheduled Movie');
+  const card = taskCard(page, 'Scheduled Movie.mkv');
+  await expect(card.locator('.status-badge')).toHaveText('queued');
+
+  // Unchecking the checkbox must auto-apply (no Apply click needed).
+  await page.uncheck('#settings-schedule-enabled');
+  await expect(card.locator('.status-badge')).toHaveText('finished', { timeout: 30000 });
+});
+
+test('pause and resume a downloading task', async ({ page }) => {
+  await addDownload(page, `${MOCK}/slow.mkv`);
+  const card = taskCard(page, 'slow.mkv');
+  await expect(card.locator('.status-badge')).toHaveText('downloading');
+
+  await card.locator('[data-action="pause"]').click();
+  await expect(card.locator('.status-badge')).toHaveText('paused');
+
+  await card.locator('[data-action="resume"]').click();
+  await expect(card.locator('.status-badge')).toHaveText(/downloading|finished/);
+});
+
+test('stop a downloading task', async ({ page }) => {
+  await addDownload(page, `${MOCK}/slow.mkv`);
+  const card = taskCard(page, 'slow.mkv');
+  await expect(card.locator('.status-badge')).toHaveText('downloading');
+
+  await card.locator('[data-action="stop"]').click();
+  await expect(card.locator('.status-badge')).toHaveText('stopped');
+});
+
+test('pause all and resume all', async ({ page }) => {
+  await addDownload(page, `${MOCK}/slow.mkv`);
+  const card = taskCard(page, 'slow.mkv');
+  await expect(card.locator('.status-badge')).toHaveText('downloading');
+
+  await page.click('[data-action="pause-all"]');
+  await expect(card.locator('.status-badge')).toHaveText('paused');
+
+  await page.click('[data-action="resume-all"]');
+  await expect(card.locator('.status-badge')).toHaveText(/downloading|finished/);
+});
+
+test('remove from list keeps the file', async ({ page }) => {
+  await addDownload(page, `${MOCK}/file.mkv`, 'Keep Me');
+  await page.click('[data-tab="finished"]');
+  const card = taskCard(page, 'Keep Me.mkv');
+  await expect(card.locator('.status-badge')).toHaveText('finished');
+
+  const doneFile = path.join(dataDir, 'downloads', 'done', 'Keep Me.mkv');
+  await card.locator('[data-action="remove"]').click();
+  await expect(card).toHaveCount(0);
+
+  await expect.poll(() => fs.existsSync(doneFile)).toBe(true);
+});
+
+test('delete file removes the file from disk', async ({ page }) => {
+  await addDownload(page, `${MOCK}/file.mkv`, 'Delete Me');
+  await page.click('[data-tab="finished"]');
+  const card = taskCard(page, 'Delete Me.mkv');
+  await expect(card.locator('.status-badge')).toHaveText('finished');
+
+  const doneFile = path.join(dataDir, 'downloads', 'done', 'Delete Me.mkv');
+  await card.locator('[data-action="delete-file"]').click();
+  await expect(card).toHaveCount(0);
+
+  await expect.poll(() => fs.existsSync(doneFile)).toBe(false);
+});
+
+test('"Remove all from list (keep files)" clears finished list but keeps files', async ({ page }) => {
+  await addDownload(page, `${MOCK}/file.mkv`, 'Batch A');
+  await addDownload(page, `${MOCK}/file.mkv`, 'Batch B');
+  await page.click('[data-tab="finished"]');
+  await expect(taskCard(page, 'Batch A.mkv').locator('.status-badge')).toHaveText('finished');
+  await expect(taskCard(page, 'Batch B.mkv').locator('.status-badge')).toHaveText('finished');
+
+  const fileA = path.join(dataDir, 'downloads', 'done', 'Batch A.mkv');
+  const fileB = path.join(dataDir, 'downloads', 'done', 'Batch B.mkv');
+
+  await page.click('[data-action="clear-finished"]');
+  await expect(page.locator('#finished-list .task')).toHaveCount(0);
+
+  await expect.poll(() => fs.existsSync(fileA)).toBe(true);
+  await expect.poll(() => fs.existsSync(fileB)).toBe(true);
+});
+
+test('Logs tab shows activity and tabs switch', async ({ page }) => {
+  await addDownload(page, `${MOCK}/file.mkv`, 'Logged Movie');
+  await expect(taskCard(page, 'Logged Movie.mkv').locator('.status-badge')).toHaveText('finished');
+
+  await page.click('[data-tab="logs"]');
+  await expect(page.locator('#logs-panel')).toBeVisible();
+  await expect(page.locator('#logs-content')).toContainText('Queued "Logged Movie.mkv"');
+  await expect(page.locator('#logs-content')).toContainText('Finished: "Logged Movie.mkv"');
+
+  await page.click('[data-tab="active"]');
+  await expect(page.locator('#active-panel')).toBeVisible();
+  await expect(page.locator('#logs-panel')).toBeHidden();
+});

@@ -2,3 +2,6 @@ node_modules/
 downloads/
 tasks.json
 data/
+saveto.log
+test-results/
+playwright-report/

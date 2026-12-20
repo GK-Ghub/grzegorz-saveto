@@ -829,6 +829,7 @@ class DownloadManager extends EventEmitter {
     for (const t of this.tasks.values()) {
       if (['paused', 'error', 'stopped'].includes(t.status)) this.resumeTask(t.id);
     }
+    this.schedule();
   }
 
   clearFinished() {

@@ -631,6 +631,7 @@ class DownloadManager extends EventEmitter {
   }
 
   async _categorizeFinished() {
+    // 1. Categorize tracked finished tasks.
     for (const task of this.tasks.values()) {
       if (task.status !== 'finished') continue;
       if (/[\\/](Movies|Kids|Shows)[\\/]/.test(task.finalPath || '')) continue;
@@ -648,6 +649,27 @@ class DownloadManager extends EventEmitter {
         this._log('warn', `Category migration failed for "${task.filename}": ${err.message}`);
       }
     }
+
+    // 2. Sweep orphan files left directly in done/ (e.g. after "clear finished").
+    let entries = [];
+    try {
+      entries = await fsp.readdir(this.doneDir, { withFileTypes: true });
+    } catch {}
+    for (const e of entries) {
+      if (!e.isFile()) continue;
+      const full = path.join(this.doneDir, e.name);
+      try {
+        const cat = await this._resolveCategory({ filename: e.name, category: null });
+        const target = targetPathFor(this.doneDir, cat, e.name);
+        if (target === full) continue;
+        await fsp.mkdir(path.dirname(target), { recursive: true });
+        const moved = await moveFile(full, target);
+        if (moved) this._log('info', `Migration (orphan): ${full} -> ${moved}`);
+      } catch (err) {
+        this._log('warn', `Orphan migration failed for "${e.name}": ${err.message}`);
+      }
+    }
+
     this._persist();
   }
 

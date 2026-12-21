@@ -99,6 +99,12 @@ async function waitFor(url, timeoutMs = 20000) {
 
 function createMockLLMServer() {
   const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://localhost');
+    if (req.method === 'GET' && u.pathname === '/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }] }));
+      return;
+    }
     let body = '';
     req.on('data', (d) => (body += d));
     req.on('end', () => {

@@ -3,7 +3,7 @@ const path = require('path');
 const { exec } = require('child_process');
 const DownloadManager = require('./downloader');
 const Logger = require('./logger');
-const { testConnection } = require('./llm');
+const { testConnection, listModels } = require('./llm');
 
 const PORT = process.env.PORT || 8787;
 const DATA_DIR = process.env.DATA_DIR || __dirname;
@@ -128,6 +128,17 @@ app.post('/api/llm/test', async (req, res) => {
     res.json({ ok: true, reply });
   } catch (err) {
     logger.warn(`LLM connection test failed: ${err.message}`);
+    res.json({ ok: false, error: err.message });
+  }
+});
+
+// --- List models from the LLM provider ---
+app.post('/api/llm/models', async (req, res) => {
+  const settings = { ...manager.getSettings(), ...(req.body || {}) };
+  try {
+    const models = await listModels(settings);
+    res.json({ ok: true, models });
+  } catch (err) {
     res.json({ ok: false, error: err.message });
   }
 });

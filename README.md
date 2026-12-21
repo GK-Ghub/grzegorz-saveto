@@ -52,9 +52,9 @@ How the category is decided:
 
 ### LLM settings
 
-In the settings bar, set **LLM URL** (e.g. `https://api.deepseek.com`), **LLM Model** (e.g. `deepseek-chat`), and **LLM Key**, then press **Test LLM** to confirm the connection. Any OpenAI-compatible chat-completions endpoint works.
+All settings live in the **Settings** tab. Set **LLM URL** (e.g. `https://api.deepseek.com`) and **LLM Key**, then the **LLM Model** dropdown is populated automatically from your provider (`GET /models`). Press **Test LLM** to confirm the connection. Any OpenAI-compatible chat-completions endpoint works.
 
-On startup, already-finished files are also sorted into these folders when an LLM is configured.
+On startup, already-finished files are sorted into these folders (using the LLM when configured, otherwise a season/episode filename heuristic).
 
 ## Logs
 

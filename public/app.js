@@ -159,6 +159,12 @@ function syncCheck(el, checked) {
   if (document.activeElement !== el) el.checked = checked;
 }
 
+function syncSelect(el, value) {
+  if (document.activeElement === el) return;
+  const v = String(value);
+  if (Array.from(el.options).some((o) => o.value === v)) el.value = v;
+}
+
 function render() {
   const active = state.tasks.filter((t) => t.status !== 'finished');
   const finished = state.tasks.filter((t) => t.status === 'finished');
@@ -185,7 +191,7 @@ function render() {
   syncInput($('#settings-schedule-start'), state.settings.scheduleStart || '23:00');
   syncInput($('#settings-schedule-end'), state.settings.scheduleEnd || '07:00');
   syncInput($('#settings-llm-url'), state.settings.llmBaseUrl || '');
-  syncInput($('#settings-llm-model'), state.settings.llmModel || 'deepseek-chat');
+  syncSelect($('#settings-llm-model'), state.settings.llmModel || 'deepseek-chat');
   syncInput($('#settings-llm-key'), state.settings.llmApiKey || '');
 }
 
@@ -234,6 +240,30 @@ async function applySettings() {
     showToast('Settings failed: ' + err.message);
   }
   refresh();
+}
+
+async function refreshModels() {
+  const sel = $('#settings-llm-model');
+  const s = readSettings();
+  if (!s.llmApiKey) {
+    sel.innerHTML = '<option value="">(enter LLM key)</option>';
+    sel.disabled = true;
+    return;
+  }
+  sel.disabled = false;
+  sel.innerHTML = '<option value="">Loading…</option>';
+  const current = s.llmModel || (state.settings && state.settings.llmModel) || '';
+  try {
+    const res = await api('/api/llm/models', { method: 'POST', body: JSON.stringify(s) });
+    const models = res.models || [];
+    let html = models.map((m) => `<option value="${escapeHtml(m)}" ${m === current ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
+    if (current && !models.includes(current)) {
+      html += `<option value="${escapeHtml(current)}" selected>${escapeHtml(current)}</option>`;
+    }
+    sel.innerHTML = html || '<option value="">(no models)</option>';
+  } catch (err) {
+    sel.innerHTML = `<option value="">${escapeHtml(err.message)}</option>`;
+  }
 }
 
 async function doAction(action, id) {
@@ -286,8 +316,11 @@ document.addEventListener('click', (e) => {
   doAction(action, id);
 });
 
-document.querySelectorAll('.settings-bar input').forEach((el) => {
-  el.addEventListener('change', () => applySettings());
+document.querySelectorAll('.settings-bar input, .settings-bar select').forEach((el) => {
+  el.addEventListener('change', () => {
+    applySettings();
+    if (el.id === 'settings-llm-key' || el.id === 'settings-llm-url') refreshModels();
+  });
 });
 
 document.addEventListener('change', (e) => {
@@ -308,10 +341,13 @@ document.addEventListener('click', (e) => {
   $('#active-panel').classList.toggle('hidden', currentTab !== 'active');
   $('#finished-panel').classList.toggle('hidden', currentTab !== 'finished');
   $('#logs-panel').classList.toggle('hidden', currentTab !== 'logs');
+  $('#settings-panel').classList.toggle('hidden', currentTab !== 'settings');
   refreshLogs();
 });
 
-refresh();
-refreshLogs();
-setInterval(refresh, 1000);
-setInterval(refreshLogs, 3000);
+(async () => {
+  await refresh();
+  refreshModels();
+  setInterval(refresh, 1000);
+  setInterval(refreshLogs, 3000);
+})();

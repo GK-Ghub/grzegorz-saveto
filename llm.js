@@ -38,6 +38,22 @@ async function testConnection(settings) {
   return text;
 }
 
+async function listModels(settings) {
+  const base = (settings.llmBaseUrl || '').replace(/\/+$/, '');
+  if (!base) throw new Error('LLM base URL is not configured');
+  if (!settings.llmApiKey) throw new Error('LLM API key is not configured');
+
+  const res = await fetch(`${base}/models`, {
+    headers: { Authorization: `Bearer ${settings.llmApiKey}` },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
+  const data = await res.json();
+  const ids = (data.data || []).map((m) => m.id).filter(Boolean).sort();
+  if (!ids.length) throw new Error('No models returned');
+  return ids;
+}
+
 async function classifyMedia(settings, title) {
   const data = await chatComplete(
     settings,
@@ -60,4 +76,4 @@ async function classifyMedia(settings, title) {
   return 'movies';
 }
 
-module.exports = { chatComplete, testConnection, classifyMedia };
+module.exports = { chatComplete, testConnection, classifyMedia, listModels };

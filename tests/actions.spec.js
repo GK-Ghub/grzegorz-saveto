@@ -73,6 +73,10 @@ async function addDownload(page, url, filename) {
   await expect(page.locator('#add-url')).toHaveValue('');
 }
 
+async function gotoSettings(page) {
+  await page.click('[data-tab="settings"]');
+}
+
 test.beforeAll(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saveto-e2e-'));
   mockServer = createMockDownloadServer();
@@ -130,6 +134,7 @@ test('unchecking Download hours auto-applies and starts a queued download', asyn
   await expect(card.locator('.status-badge')).toHaveText('queued');
 
   // Unchecking the checkbox must auto-apply (no Apply click needed).
+  await gotoSettings(page);
   await page.uncheck('#settings-schedule-enabled');
   await expect(card.locator('.status-badge')).toHaveText('finished', { timeout: 30000 });
 });
@@ -169,6 +174,7 @@ test('pause all and resume all', async ({ page }) => {
 
 test('mimic playback throttles download speed', async ({ page }) => {
   // Enable mimic mode with a low rate via the UI (auto-applies on change).
+  await gotoSettings(page);
   await page.check('#settings-mimic');
   await page.fill('#settings-mimic-rate', '100');
   await page.fill('#settings-mimic-burst', '0');
@@ -190,11 +196,22 @@ test('mimic playback throttles download speed', async ({ page }) => {
 });
 
 test('LLM test connection shows success', async ({ page }) => {
+  await gotoSettings(page);
   await page.fill('#settings-llm-url', LLM_BASE);
   await page.fill('#settings-llm-key', 'test-key');
-  await page.fill('#settings-llm-model', 'test-model');
   await page.click('[data-action="test-llm"]');
   await expect(page.locator('#llm-status')).toContainText('Connected');
+});
+
+test('LLM model dropdown is populated from the provider', async ({ page }) => {
+  await gotoSettings(page);
+  await page.fill('#settings-llm-url', LLM_BASE);
+  await page.fill('#settings-llm-key', 'test-key');
+  await page.locator('#settings-llm-key').blur();
+  const sel = page.locator('#settings-llm-model');
+  await expect(sel).toBeEnabled();
+  await expect(sel.locator('option[value="deepseek-chat"]')).toHaveCount(1);
+  await expect(sel.locator('option[value="deepseek-reasoner"]')).toHaveCount(1);
 });
 
 test('AI classifies and moves into Kids and Shows folders', async ({ page }) => {

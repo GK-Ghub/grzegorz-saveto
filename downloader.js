@@ -5,7 +5,7 @@ const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
-const { targetPathFor } = require('./media');
+const { targetPathFor, parseSeries } = require('./media');
 const { classifyMedia } = require('./llm');
 
 function genId() {
@@ -499,6 +499,9 @@ class DownloadManager extends EventEmitter {
   async _ensureDirs() {
     await fsp.mkdir(this.doneDir, { recursive: true });
     await fsp.mkdir(this.inProgressDir, { recursive: true });
+    await fsp.mkdir(path.join(this.doneDir, 'Movies'), { recursive: true });
+    await fsp.mkdir(path.join(this.doneDir, 'Kids'), { recursive: true });
+    await fsp.mkdir(path.join(this.doneDir, 'Shows'), { recursive: true });
   }
 
   _startProgressTimer() {
@@ -620,18 +623,14 @@ class DownloadManager extends EventEmitter {
         this._log('info', `AI classified "${task.filename}" -> ${cat}`);
         return cat;
       } catch (err) {
-        this._log('warn', `AI classification failed for "${task.filename}": ${err.message}; using movies`);
-        return 'movies';
+        this._log('warn', `AI classification failed for "${task.filename}": ${err.message}`);
       }
     }
-    return 'movies';
+    // Heuristic fallback without an LLM: series pattern -> shows, otherwise movies.
+    return parseSeries(task.filename) ? 'shows' : 'movies';
   }
 
   async _categorizeFinished() {
-    if (!this.llmBaseUrl || !this.llmApiKey) {
-      this._log('info', 'LLM not configured; skipping category migration of finished files');
-      return;
-    }
     for (const task of this.tasks.values()) {
       if (task.status !== 'finished') continue;
       if (/[\\/](Movies|Kids|Shows)[\\/]/.test(task.finalPath || '')) continue;

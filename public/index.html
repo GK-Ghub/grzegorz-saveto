@@ -125,6 +125,19 @@
             </div>
             <p class="hint">Finished files are sorted into Movies / Kids / Shows. The model list is fetched from your provider once a key is entered.</p>
           </section>
+
+          <section class="settings-card">
+            <h3>Plex rescan</h3>
+            <div class="field">
+              <label for="settings-plex-url">Plex URL</label>
+              <input type="text" id="settings-plex-url" placeholder="http://192.168.1.163:32400" />
+            </div>
+            <div class="field">
+              <label for="settings-plex-token">Plex Token</label>
+              <input type="password" id="settings-plex-token" placeholder="X-Plex-Token" />
+            </div>
+            <p class="hint">After a download finishes and is moved into a done/ folder, SaveTo triggers a Plex library rescan so it appears automatically.</p>
+          </section>
         </div>
         <p class="hint settings-autosave">Settings apply automatically when you change them.</p>
       </div>

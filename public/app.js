@@ -193,6 +193,8 @@ function render() {
   syncInput($('#settings-llm-url'), state.settings.llmBaseUrl || '');
   syncSelect($('#settings-llm-model'), state.settings.llmModel || 'deepseek-chat');
   syncInput($('#settings-llm-key'), state.settings.llmApiKey || '');
+  syncInput($('#settings-plex-url'), state.settings.plexUrl || '');
+  syncInput($('#settings-plex-token'), state.settings.plexToken || '');
 }
 
 async function refresh() {
@@ -229,6 +231,8 @@ function readSettings() {
     llmBaseUrl: $('#settings-llm-url').value.trim(),
     llmApiKey: $('#settings-llm-key').value.trim(),
     llmModel: $('#settings-llm-model').value.trim() || 'deepseek-chat',
+    plexUrl: $('#settings-plex-url').value.trim(),
+    plexToken: $('#settings-plex-token').value.trim(),
   };
 }
 

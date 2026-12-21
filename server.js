@@ -114,6 +114,7 @@ app.post('/api/clear-finished', (req, res) => {
 app.post('/api/settings', (req, res) => {
   const safe = { ...(req.body || {}) };
   if (safe.llmApiKey) safe.llmApiKey = '***';
+  if (safe.plexToken) safe.plexToken = '***';
   logger.info(`Settings update: ${JSON.stringify(safe)}`);
   manager.setSettings(req.body || {});
   res.json({ ok: true, settings: manager.getSettings() });

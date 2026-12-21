@@ -416,6 +416,8 @@ class DownloadManager extends EventEmitter {
     llmBaseUrl = '',
     llmApiKey = '',
     llmModel = 'deepseek-chat',
+    plexUrl = '',
+    plexToken = '',
   }) {
     super();
     this.downloadDir = downloadDir;
@@ -426,6 +428,8 @@ class DownloadManager extends EventEmitter {
     this.llmBaseUrl = llmBaseUrl;
     this.llmApiKey = llmApiKey;
     this.llmModel = llmModel;
+    this.plexUrl = plexUrl;
+    this.plexToken = plexToken;
     this.maxConcurrent = maxConcurrent;
     this.connectionsPerFile = connectionsPerFile;
     this.mode = mode;
@@ -462,6 +466,8 @@ class DownloadManager extends EventEmitter {
         this.llmBaseUrl = saved.settings.llmBaseUrl || '';
         this.llmApiKey = saved.settings.llmApiKey || '';
         this.llmModel = saved.settings.llmModel || 'deepseek-chat';
+        this.plexUrl = saved.settings.plexUrl || '';
+        this.plexToken = saved.settings.plexToken || '';
       }
       savedTasks = saved.tasks || [];
     } catch {}
@@ -682,6 +688,31 @@ class DownloadManager extends EventEmitter {
     this.emit('changed');
   }
 
+  async _rescanPlex() {
+    if (!this.plexUrl || !this.plexToken) return;
+    const base = this.plexUrl.replace(/\/+$/, '');
+    const token = encodeURIComponent(this.plexToken);
+    try {
+      const res = await fetch(`${base}/library/sections?X-Plex-Token=${token}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const sections = data.MediaContainer?.Directory || [];
+      for (const s of sections) {
+        if (s.type === 'movie' || s.type === 'show') {
+          fetch(`${base}/library/sections/${s.key}/refresh?X-Plex-Token=${token}`, {
+            signal: AbortSignal.timeout(10000),
+          }).catch(() => {});
+        }
+      }
+      this._log('info', 'Triggered Plex rescan for movie/show sections');
+    } catch (err) {
+      this._log('warn', `Plex rescan failed: ${err.message}`);
+    }
+  }
+
   getSettings() {
     return {
       maxConcurrent: this.maxConcurrent,
@@ -695,6 +726,8 @@ class DownloadManager extends EventEmitter {
       llmBaseUrl: this.llmBaseUrl,
       llmApiKey: this.llmApiKey,
       llmModel: this.llmModel,
+      plexUrl: this.plexUrl,
+      plexToken: this.plexToken,
     };
   }
 
@@ -710,6 +743,8 @@ class DownloadManager extends EventEmitter {
     if (s.llmBaseUrl != null) this.llmBaseUrl = (s.llmBaseUrl || '').trim();
     if (s.llmApiKey != null) this.llmApiKey = (s.llmApiKey || '').trim();
     if (s.llmModel != null) this.llmModel = (s.llmModel || '').trim() || 'deepseek-chat';
+    if (s.plexUrl != null) this.plexUrl = (s.plexUrl || '').trim();
+    if (s.plexToken != null) this.plexToken = (s.plexToken || '').trim();
     for (const t of this.tasks.values()) {
       if (t.status !== 'finished') {
         t.mode = this.mode;
@@ -1015,6 +1050,8 @@ class DownloadManager extends EventEmitter {
         task.finalPath = target;
       }
       task.category = category;
+
+      this._rescanPlex().catch(() => {});
 
       task.status = 'finished';
       task.finishedAt = Date.now();

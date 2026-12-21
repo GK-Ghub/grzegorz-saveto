@@ -11,6 +11,8 @@ RUN npm install --omit=dev
 COPY server.js ./
 COPY downloader.js ./
 COPY logger.js ./
+COPY media.js ./
+COPY llm.js ./
 COPY public ./public
 
 RUN mkdir -p /data/downloads/done /data/downloads/in_progress

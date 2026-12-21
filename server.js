@@ -3,6 +3,7 @@ const path = require('path');
 const { exec } = require('child_process');
 const DownloadManager = require('./downloader');
 const Logger = require('./logger');
+const { testConnection } = require('./llm');
 
 const PORT = process.env.PORT || 8787;
 const DATA_DIR = process.env.DATA_DIR || __dirname;
@@ -111,9 +112,34 @@ app.post('/api/clear-finished', (req, res) => {
 
 // --- Settings ---
 app.post('/api/settings', (req, res) => {
-  logger.info(`Settings update: ${JSON.stringify(req.body || {})}`);
+  const safe = { ...(req.body || {}) };
+  if (safe.llmApiKey) safe.llmApiKey = '***';
+  logger.info(`Settings update: ${JSON.stringify(safe)}`);
   manager.setSettings(req.body || {});
   res.json({ ok: true, settings: manager.getSettings() });
+});
+
+// --- LLM connection test ---
+app.post('/api/llm/test', async (req, res) => {
+  const settings = { ...manager.getSettings(), ...(req.body || {}) };
+  try {
+    const reply = await testConnection(settings);
+    logger.info(`LLM connection test OK (${settings.llmModel} @ ${settings.llmBaseUrl})`);
+    res.json({ ok: true, reply });
+  } catch (err) {
+    logger.warn(`LLM connection test failed: ${err.message}`);
+    res.json({ ok: false, error: err.message });
+  }
+});
+
+// --- Set category for a task ---
+app.post('/api/tasks/:id/category', (req, res) => {
+  const { category } = req.body || {};
+  if (![null, 'movies', 'kids', 'shows'].includes(category)) {
+    return res.status(400).json({ error: 'invalid category' });
+  }
+  manager.setCategory(req.params.id, category);
+  res.json({ ok: true });
 });
 
 // --- Open downloads folder (Windows) ---

@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const {
   createMockDownloadServer,
+  createMockLLMServer,
   listen,
   startApp,
   waitFor,
@@ -13,12 +14,15 @@ const {
 
 const APP_PORT = 8790;
 const MOCK_PORT = 8791;
+const LLM_PORT = 8792;
 const BASE = `http://127.0.0.1:${APP_PORT}`;
 const MOCK = `http://127.0.0.1:${MOCK_PORT}`;
+const LLM_BASE = `http://127.0.0.1:${LLM_PORT}`;
 
 let dataDir;
 let appProc;
 let mockServer;
+let llmServer;
 
 function pad(n) {
   return String(n).padStart(2, '0');
@@ -54,6 +58,9 @@ async function resetApp() {
       scheduleEnabled: false,
       scheduleStart: '23:00',
       scheduleEnd: '07:00',
+      llmBaseUrl: '',
+      llmApiKey: '',
+      llmModel: 'deepseek-chat',
     }),
   });
 }
@@ -70,6 +77,8 @@ test.beforeAll(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saveto-e2e-'));
   mockServer = createMockDownloadServer();
   await listen(mockServer, MOCK_PORT);
+  llmServer = createMockLLMServer();
+  await listen(llmServer, LLM_PORT);
   appProc = startApp({ port: APP_PORT, dataDir });
   await waitFor(`${BASE}/api/state`);
 });
@@ -77,6 +86,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   if (appProc) appProc.kill();
   if (mockServer) mockServer.close();
+  if (llmServer) llmServer.close();
   try {
     fs.rmSync(dataDir, { recursive: true, force: true });
   } catch {}
@@ -93,7 +103,7 @@ test('download completes and lands in done/ with the correct extension', async (
   const card = taskCard(page, 'My Test Movie.mkv');
   await expect(card.locator('.status-badge')).toHaveText('finished');
 
-  const doneFile = path.join(dataDir, 'downloads', 'done', 'My Test Movie.mkv');
+  const doneFile = path.join(dataDir, 'downloads', 'done', 'Movies', 'My Test Movie.mkv');
   await expect.poll(() => fs.existsSync(doneFile)).toBe(true);
   expect(fs.statSync(doneFile).size).toBe(512 * 1024);
 });
@@ -179,13 +189,52 @@ test('mimic playback throttles download speed', async ({ page }) => {
   expect(elapsed).toBeGreaterThan(2.5);
 });
 
+test('LLM test connection shows success', async ({ page }) => {
+  await page.fill('#settings-llm-url', LLM_BASE);
+  await page.fill('#settings-llm-key', 'test-key');
+  await page.fill('#settings-llm-model', 'test-model');
+  await page.click('[data-action="test-llm"]');
+  await expect(page.locator('#llm-status')).toContainText('Connected');
+});
+
+test('AI classifies and moves into Kids and Shows folders', async ({ page }) => {
+  await fetch(`${BASE}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ llmBaseUrl: LLM_BASE, llmApiKey: 'test-key', llmModel: 'test-model', mode: 'max' }),
+  });
+
+  await addDownload(page, `${MOCK}/file.mkv`, 'Kids Cartoon');
+  await addDownload(page, `${MOCK}/file.mkv`, 'Some Show S01E02');
+  await page.click('[data-tab="finished"]');
+  await expect(taskCard(page, 'Kids Cartoon.mkv').locator('.status-badge')).toHaveText('finished');
+  await expect(taskCard(page, 'Some Show S01E02.mkv').locator('.status-badge')).toHaveText('finished');
+
+  const kidsFile = path.join(dataDir, 'downloads', 'done', 'Kids', 'Kids Cartoon.mkv');
+  const showFile = path.join(dataDir, 'downloads', 'done', 'Shows', 'Some Show', 'Season 1', 'Some Show S01E02.mkv');
+  await expect.poll(() => fs.existsSync(kidsFile)).toBe(true);
+  await expect.poll(() => fs.existsSync(showFile)).toBe(true);
+});
+
+test('dropdown override moves file to chosen folder', async ({ page }) => {
+  await addDownload(page, `${MOCK}/slow.mkv`, 'Override Target');
+  const card = taskCard(page, 'Override Target.mkv');
+  await expect(card.locator('.status-badge')).toHaveText('downloading');
+  await card.locator('.cat-select').selectOption('kids');
+  await page.click('[data-tab="finished"]');
+  await expect(taskCard(page, 'Override Target.mkv').locator('.status-badge')).toHaveText('finished');
+
+  const file = path.join(dataDir, 'downloads', 'done', 'Kids', 'Override Target.mkv');
+  await expect.poll(() => fs.existsSync(file)).toBe(true);
+});
+
 test('remove from list keeps the file', async ({ page }) => {
   await addDownload(page, `${MOCK}/file.mkv`, 'Keep Me');
   await page.click('[data-tab="finished"]');
   const card = taskCard(page, 'Keep Me.mkv');
   await expect(card.locator('.status-badge')).toHaveText('finished');
 
-  const doneFile = path.join(dataDir, 'downloads', 'done', 'Keep Me.mkv');
+  const doneFile = path.join(dataDir, 'downloads', 'done', 'Movies', 'Keep Me.mkv');
   await card.locator('[data-action="remove"]').click();
   await expect(card).toHaveCount(0);
 
@@ -198,7 +247,7 @@ test('delete file removes the file from disk', async ({ page }) => {
   const card = taskCard(page, 'Delete Me.mkv');
   await expect(card.locator('.status-badge')).toHaveText('finished');
 
-  const doneFile = path.join(dataDir, 'downloads', 'done', 'Delete Me.mkv');
+  const doneFile = path.join(dataDir, 'downloads', 'done', 'Movies', 'Delete Me.mkv');
   await card.locator('[data-action="delete-file"]').click();
   await expect(card).toHaveCount(0);
 
@@ -212,8 +261,8 @@ test('"Remove all from list (keep files)" clears finished list but keeps files',
   await expect(taskCard(page, 'Batch A.mkv').locator('.status-badge')).toHaveText('finished');
   await expect(taskCard(page, 'Batch B.mkv').locator('.status-badge')).toHaveText('finished');
 
-  const fileA = path.join(dataDir, 'downloads', 'done', 'Batch A.mkv');
-  const fileB = path.join(dataDir, 'downloads', 'done', 'Batch B.mkv');
+  const fileA = path.join(dataDir, 'downloads', 'done', 'Movies', 'Batch A.mkv');
+  const fileB = path.join(dataDir, 'downloads', 'done', 'Movies', 'Batch B.mkv');
 
   await page.click('[data-action="clear-finished"]');
   await expect(page.locator('#finished-list .task')).toHaveCount(0);

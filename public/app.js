@@ -82,6 +82,23 @@ function renderStreams(task) {
     </div>`;
 }
 
+function categorySelect(t) {
+  const opts = [
+    ['', 'AI decide'],
+    ['movies', 'Movies'],
+    ['kids', 'Kids'],
+    ['shows', 'Shows'],
+  ];
+  return `
+    <div class="task-category">
+      <label>Save to
+        <select class="cat-select" data-category="${t.id}">
+          ${opts.map(([v, l]) => `<option value="${v}" ${(t.category || '') === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+      </label>
+    </div>`;
+}
+
 function renderTask(t) {
   const pct = taskProgress(t);
   const active = ['queued', 'downloading', 'paused', 'error', 'stopped'].includes(t.status);
@@ -121,6 +138,7 @@ function renderTask(t) {
       ${t.error ? `<div class="task-error">⚠ ${escapeHtml(t.error)}</div>` : ''}
       ${renderStreams(t)}
       ${isFinished ? `<div class="task-path">${escapeHtml(t.finalPath)}</div>` : ''}
+      ${active ? categorySelect(t) : ''}
       <div class="task-actions">${actions}</div>
     </div>`;
 }
@@ -148,8 +166,11 @@ function render() {
   $('#active-count').textContent = active.length;
   $('#finished-count').textContent = finished.length;
 
-  $('#active-list').innerHTML = active.map(renderTask).join('');
-  $('#finished-list').innerHTML = finished.map(renderTask).join('');
+  // Don't rebuild the lists while a category dropdown is open/focused.
+  if (!(document.activeElement && document.activeElement.closest('.cat-select'))) {
+    $('#active-list').innerHTML = active.map(renderTask).join('');
+    $('#finished-list').innerHTML = finished.map(renderTask).join('');
+  }
 
   $('#active-empty').style.display = active.length ? 'none' : 'block';
   $('#finished-empty').style.display = finished.length ? 'none' : 'block';
@@ -163,6 +184,9 @@ function render() {
   syncCheck($('#settings-schedule-enabled'), !!state.settings.scheduleEnabled);
   syncInput($('#settings-schedule-start'), state.settings.scheduleStart || '23:00');
   syncInput($('#settings-schedule-end'), state.settings.scheduleEnd || '07:00');
+  syncInput($('#settings-llm-url'), state.settings.llmBaseUrl || '');
+  syncInput($('#settings-llm-model'), state.settings.llmModel || 'deepseek-chat');
+  syncInput($('#settings-llm-key'), state.settings.llmApiKey || '');
 }
 
 async function refresh() {
@@ -196,6 +220,9 @@ function readSettings() {
     scheduleEnabled: $('#settings-schedule-enabled').checked,
     scheduleStart: $('#settings-schedule-start').value,
     scheduleEnd: $('#settings-schedule-end').value,
+    llmBaseUrl: $('#settings-llm-url').value.trim(),
+    llmApiKey: $('#settings-llm-key').value.trim(),
+    llmModel: $('#settings-llm-model').value.trim() || 'deepseek-chat',
   };
 }
 
@@ -222,6 +249,15 @@ async function doAction(action, id) {
     else if (action === 'open-folder') await api('/api/open-folder', { method: 'POST' });
     else if (action === 'apply-settings') {
       await applySettings();
+    } else if (action === 'test-llm') {
+      const status = $('#llm-status');
+      status.textContent = 'Testing…';
+      try {
+        const res = await api('/api/llm/test', { method: 'POST', body: JSON.stringify(readSettings()) });
+        status.textContent = res.ok ? `Connected ✓ (${res.reply})` : `Failed: ${res.error}`;
+      } catch (err) {
+        status.textContent = 'Failed: ' + err.message;
+      }
     } else if (action === 'add-download') {
       const url = $('#add-url').value.trim();
       if (!url) return showToast('Enter a URL');
@@ -252,6 +288,16 @@ document.addEventListener('click', (e) => {
 
 document.querySelectorAll('.settings-bar input').forEach((el) => {
   el.addEventListener('change', () => applySettings());
+});
+
+document.addEventListener('change', (e) => {
+  const sel = e.target.closest('[data-category]');
+  if (!sel) return;
+  const id = sel.dataset.category;
+  const category = sel.value || null;
+  api(`/api/tasks/${id}/category`, { method: 'POST', body: JSON.stringify({ category }) })
+    .then(() => refresh())
+    .catch((err) => showToast('Category update failed: ' + err.message));
 });
 
 document.addEventListener('click', (e) => {

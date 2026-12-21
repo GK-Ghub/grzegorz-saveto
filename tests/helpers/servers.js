@@ -97,4 +97,24 @@ async function waitFor(url, timeoutMs = 20000) {
   throw new Error('Timed out waiting for ' + url);
 }
 
-module.exports = { createMockDownloadServer, listen, startApp, waitFor };
+function createMockLLMServer() {
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', () => {
+      let content = 'movie';
+      try {
+        const j = JSON.parse(body || '{}');
+        const msgs = (j.messages || []).filter((m) => m.role === 'user').map((m) => m.content).join('\n');
+        if (/Reply with exactly one word: OK/i.test(msgs)) content = 'OK';
+        else if (/Kids/i.test(msgs)) content = 'kids';
+        else if (/S\d|E\d|x\d/i.test(msgs)) content = 'series';
+      } catch {}
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+  });
+  return server;
+}
+
+module.exports = { createMockDownloadServer, createMockLLMServer, listen, startApp, waitFor };

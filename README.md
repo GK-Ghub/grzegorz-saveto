@@ -14,6 +14,8 @@ A standalone, generic, resumable download manager with parallel-stream support.
 - **Auto-resume** — downloads that were running when the app restarted resume automatically
 - **Proper extensions** — the file extension is taken from the download URL when the given filename has none
 - **Organized folders** — in-progress parts live in `downloads/in_progress/`, finished files in `downloads/done/`
+- **Media classification** — finished files are sorted into `done/Movies`, `done/Kids` and `done/Shows` (AI decides, or pick per download); series are grouped by show and season
+- **LLM integration** — connect any OpenAI-compatible API (e.g. DeepSeek) to classify titles automatically
 - **Auto-apply settings** — changes to streams, download hours, mimic mode, etc. apply immediately on change (no separate Apply step)
 - **Activity log** — every request, response, schedule change, transfer rate and error is written to `saveto.log` and shown in the **Logs** tab
 - **External API** — the IPTV app sends download requests via `POST /api/download`
@@ -33,6 +35,26 @@ Files are saved to `C:\Users\kuzma\Desktop\SaveTo\downloads\done\` (partial down
 On startup, existing files are migrated automatically: finished files get the
 correct extension (derived from the URL) and are moved to `done/`, while
 in-progress `.part` files are moved to `in_progress/`.
+
+## Media classification
+
+Finished files are moved into one of three folders under `downloads/done/`:
+
+- `Movies/` — regular films
+- `Kids/` — children's movies/cartoons
+- `Shows/` — episodic TV, grouped as `Shows/<Show>/Season N/<file>` when a season/episode pattern (e.g. `S01E02`, `1x02`) is detected
+
+How the category is decided:
+
+1. If you picked a category in the download's **Save to** dropdown, that wins.
+2. Otherwise, if an LLM is configured, it classifies the title (`movie`, `kids`, `series`).
+3. Otherwise it defaults to `Movies`.
+
+### LLM settings
+
+In the settings bar, set **LLM URL** (e.g. `https://api.deepseek.com`), **LLM Model** (e.g. `deepseek-chat`), and **LLM Key**, then press **Test LLM** to confirm the connection. Any OpenAI-compatible chat-completions endpoint works.
+
+On startup, already-finished files are also sorted into these folders when an LLM is configured.
 
 ## Logs
 
@@ -55,6 +77,8 @@ start/stop reasons (e.g. download-hours window), transfer rates, and errors.
 | GET | `/api/state` | Full state (settings + tasks) |
 | GET | `/api/logs?lines=200` | Recent activity log lines |
 | POST | `/api/download` | Add a download `{ url, filename?, streams? }` |
+| POST | `/api/tasks/:id/category` | Set a task category `{ category: movies|kids|shows|null }` |
+| POST | `/api/llm/test` | Test the LLM connection |
 | POST | `/api/tasks/:id/pause` | Pause a task |
 | POST | `/api/tasks/:id/resume` | Resume a task |
 | POST | `/api/tasks/:id/stop` | Stop a task |

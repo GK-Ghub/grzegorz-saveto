@@ -5,6 +5,8 @@ const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
+const { targetPathFor } = require('./media');
+const { classifyMedia } = require('./llm');
 
 function genId() {
   return 't_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
@@ -411,6 +413,9 @@ class DownloadManager extends EventEmitter {
     scheduleStart = '23:00',
     scheduleEnd = '07:00',
     logger = null,
+    llmBaseUrl = '',
+    llmApiKey = '',
+    llmModel = 'deepseek-chat',
   }) {
     super();
     this.downloadDir = downloadDir;
@@ -418,6 +423,9 @@ class DownloadManager extends EventEmitter {
     this.inProgressDir = path.join(downloadDir, 'in_progress');
     this.stateFile = stateFile;
     this.logger = logger || { info() {}, warn() {}, error() {} };
+    this.llmBaseUrl = llmBaseUrl;
+    this.llmApiKey = llmApiKey;
+    this.llmModel = llmModel;
     this.maxConcurrent = maxConcurrent;
     this.connectionsPerFile = connectionsPerFile;
     this.mode = mode;
@@ -451,6 +459,9 @@ class DownloadManager extends EventEmitter {
         this.scheduleEnabled = !!saved.settings.scheduleEnabled;
         this.scheduleStart = saved.settings.scheduleStart || this.scheduleStart;
         this.scheduleEnd = saved.settings.scheduleEnd || this.scheduleEnd;
+        this.llmBaseUrl = saved.settings.llmBaseUrl || '';
+        this.llmApiKey = saved.settings.llmApiKey || '';
+        this.llmModel = saved.settings.llmModel || 'deepseek-chat';
       }
       savedTasks = saved.tasks || [];
     } catch {}
@@ -480,6 +491,9 @@ class DownloadManager extends EventEmitter {
     this._startProgressTimer();
     this._startProgressLogTimer();
     this._log('info', `Loaded ${this.tasks.size} task(s); schedule ${this.scheduleEnabled ? `ON (${this.scheduleStart}-${this.scheduleEnd})` : 'OFF'}; mode ${this.mode}; maxConcurrent ${this.maxConcurrent}; connectionsPerFile ${this.connectionsPerFile}`);
+
+    // Sort already-finished files into Movies/Kids/Shows in the background.
+    this._categorizeFinished().catch((e) => this._log('error', `Category migration failed: ${e.message}`));
   }
 
   async _ensureDirs() {
@@ -598,6 +612,55 @@ class DownloadManager extends EventEmitter {
     task.downloadedBytes = total;
   }
 
+  async _resolveCategory(task) {
+    if (task.category) return task.category;
+    if (this.llmBaseUrl && this.llmApiKey) {
+      try {
+        const cat = await classifyMedia(this.getSettings(), task.filename);
+        this._log('info', `AI classified "${task.filename}" -> ${cat}`);
+        return cat;
+      } catch (err) {
+        this._log('warn', `AI classification failed for "${task.filename}": ${err.message}; using movies`);
+        return 'movies';
+      }
+    }
+    return 'movies';
+  }
+
+  async _categorizeFinished() {
+    if (!this.llmBaseUrl || !this.llmApiKey) {
+      this._log('info', 'LLM not configured; skipping category migration of finished files');
+      return;
+    }
+    for (const task of this.tasks.values()) {
+      if (task.status !== 'finished') continue;
+      if (/[\\/](Movies|Kids|Shows)[\\/]/.test(task.finalPath || '')) continue;
+      try {
+        const cat = await this._resolveCategory(task);
+        const target = targetPathFor(this.doneDir, cat, task.filename);
+        if (target !== task.finalPath) {
+          await fsp.mkdir(path.dirname(target), { recursive: true });
+          const moved = await moveFile(task.finalPath, target);
+          if (moved) this._log('info', `Migration: ${task.finalPath} -> ${moved}`);
+          task.finalPath = target;
+        }
+        task.category = cat;
+      } catch (err) {
+        this._log('warn', `Category migration failed for "${task.filename}": ${err.message}`);
+      }
+    }
+    this._persist();
+  }
+
+  setCategory(id, category) {
+    const task = this.tasks.get(id);
+    if (!task) return;
+    task.category = ['movies', 'kids', 'shows'].includes(category) ? category : null;
+    this._log('info', `Task ${id} category -> ${task.category || 'AI decide'}`);
+    this._persist();
+    this.emit('changed');
+  }
+
   getSettings() {
     return {
       maxConcurrent: this.maxConcurrent,
@@ -608,6 +671,9 @@ class DownloadManager extends EventEmitter {
       scheduleEnabled: this.scheduleEnabled,
       scheduleStart: this.scheduleStart,
       scheduleEnd: this.scheduleEnd,
+      llmBaseUrl: this.llmBaseUrl,
+      llmApiKey: this.llmApiKey,
+      llmModel: this.llmModel,
     };
   }
 
@@ -620,6 +686,9 @@ class DownloadManager extends EventEmitter {
     if (s.scheduleEnabled != null) this.scheduleEnabled = !!s.scheduleEnabled;
     if (s.scheduleStart) this.scheduleStart = s.scheduleStart;
     if (s.scheduleEnd) this.scheduleEnd = s.scheduleEnd;
+    if (s.llmBaseUrl != null) this.llmBaseUrl = (s.llmBaseUrl || '').trim();
+    if (s.llmApiKey != null) this.llmApiKey = (s.llmApiKey || '').trim();
+    if (s.llmModel != null) this.llmModel = (s.llmModel || '').trim() || 'deepseek-chat';
     for (const t of this.tasks.values()) {
       if (t.status !== 'finished') {
         t.mode = this.mode;
@@ -634,7 +703,7 @@ class DownloadManager extends EventEmitter {
     this._enforceSchedule();
   }
 
-  addTask(url, { filename, streams } = {}) {
+  addTask(url, { filename, streams, category } = {}) {
     const id = genId();
     let base = filename;
     if (!base) {
@@ -656,6 +725,7 @@ class DownloadManager extends EventEmitter {
       downloadedBytes: 0,
       speed: 0,
       error: null,
+      category: ['movies', 'kids', 'shows'].includes(category) ? category : null,
       streams: Math.max(1, parseInt(streams) || this.connectionsPerFile),
       mode: this.mode,
       mimicRate: this.mimicRate,
@@ -913,6 +983,18 @@ class DownloadManager extends EventEmitter {
           await fsp.unlink(task.segments[0].partPath).catch(() => {});
         });
       }
+
+      // Categorize (user override, AI, or default movies) and move to the right folder.
+      const category = await this._resolveCategory(task);
+      const target = targetPathFor(this.doneDir, category, task.filename);
+      if (target !== task.finalPath) {
+        await fsp.mkdir(path.dirname(target), { recursive: true });
+        const moved = await moveFile(task.finalPath, target);
+        if (moved) this._log('info', `Moved "${task.filename}" -> ${target}`);
+        task.finalPath = target;
+      }
+      task.category = category;
+
       task.status = 'finished';
       task.finishedAt = Date.now();
       task.downloadedBytes = task.totalBytes || task.downloadedBytes;
@@ -985,6 +1067,7 @@ class DownloadManager extends EventEmitter {
       mode: t.mode || 'max',
       mimicRate: t.mimicRate || 0,
       mimicBurst: t.mimicBurst || 0,
+      category: t.category || null,
       segments,
       createdAt: t.createdAt,
       updatedAt: t.updatedAt,
@@ -1015,6 +1098,7 @@ class DownloadManager extends EventEmitter {
             mode: t.mode,
             mimicRate: t.mimicRate,
             mimicBurst: t.mimicBurst,
+            category: t.category || null,
             schedulePaused: t.schedulePaused,
             createdAt: t.createdAt,
             updatedAt: t.updatedAt,

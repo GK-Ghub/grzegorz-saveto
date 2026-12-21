@@ -264,6 +264,30 @@ main { padding: 20px 24px; }
   flex-wrap: wrap;
 }
 
+.task-category {
+  margin-bottom: 10px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.task-category label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.cat-select {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+}
+
+.llm-status {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
 .task-error {
   color: var(--accent-2);
   font-size: 0.8rem;

@@ -54,8 +54,23 @@
         <input type="time" id="settings-schedule-end" value="07:00" />
       </label>
 
+      <label>
+        LLM URL
+        <input type="text" id="settings-llm-url" placeholder="https://api.deepseek.com" />
+      </label>
+      <label>
+        LLM Model
+        <input type="text" id="settings-llm-model" placeholder="deepseek-chat" />
+      </label>
+      <label>
+        LLM Key
+        <input type="password" id="settings-llm-key" placeholder="sk-..." />
+      </label>
+      <button class="btn" data-action="test-llm" id="test-llm-btn">Test LLM</button>
+      <span id="llm-status" class="llm-status"></span>
+
       <button class="btn primary" data-action="apply-settings">Apply</button>
-      <div class="settings-note">Mimic playback: full speed for the initial burst, then throttled to the set rate (looks like real-time viewing). Download hours: only download inside this window; active downloads pause outside it.</div>
+      <div class="settings-note">Mimic playback: full speed for the initial burst, then throttled to the set rate (looks like real-time viewing). Download hours: only download inside this window; active downloads pause outside it. Finished files are sorted into Movies / Kids / Shows (AI decides, or pick per download).</div>
     </section>
 
     <section class="add-bar">

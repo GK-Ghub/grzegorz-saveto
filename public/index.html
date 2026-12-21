@@ -50,60 +50,83 @@
         <pre id="logs-content" class="logs-content">Loading logs…</pre>
       </div>
       <div id="settings-panel" class="panel hidden">
-        <div class="settings-bar">
-          <label>
-            Streams per file
-            <input type="number" id="settings-streams" min="1" max="16" value="1" />
-          </label>
-          <label>
-            Concurrent files
-            <input type="number" id="settings-concurrent" min="1" max="8" value="1" />
-          </label>
+        <div class="settings-grid">
+          <section class="settings-card">
+            <h3>Download</h3>
+            <div class="field">
+              <label for="settings-streams">Streams per file</label>
+              <input type="number" id="settings-streams" min="1" max="16" value="1" />
+              <p class="hint">Parallel connections used for one file.</p>
+            </div>
+            <div class="field">
+              <label for="settings-concurrent">Concurrent files</label>
+              <input type="number" id="settings-concurrent" min="1" max="8" value="1" />
+              <p class="hint">How many files download at the same time.</p>
+            </div>
+          </section>
 
-          <label class="inline-check">
-            <input type="checkbox" id="settings-mimic" /> Mimic playback
-          </label>
-          <label>
-            Rate (KB/s)
-            <input type="number" id="settings-mimic-rate" min="0" value="400" />
-          </label>
-          <label>
-            Burst (MB)
-            <input type="number" id="settings-mimic-burst" min="0" value="20" />
-          </label>
+          <section class="settings-card">
+            <h3>Mimic playback</h3>
+            <div class="field toggle">
+              <label for="settings-mimic">Enable mimic playback</label>
+              <input type="checkbox" id="settings-mimic" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="settings-mimic-rate">Rate (KB/s)</label>
+                <input type="number" id="settings-mimic-rate" min="0" value="400" />
+              </div>
+              <div class="field">
+                <label for="settings-mimic-burst">Burst (MB)</label>
+                <input type="number" id="settings-mimic-burst" min="0" value="20" />
+              </div>
+            </div>
+            <p class="hint">Full speed for the initial burst, then throttled to the set rate (looks like real-time viewing).</p>
+          </section>
 
-          <label class="inline-check">
-            <input type="checkbox" id="settings-schedule-enabled" /> Download hours
-          </label>
-          <label>
-            Start
-            <input type="time" id="settings-schedule-start" value="23:00" />
-          </label>
-          <label>
-            End
-            <input type="time" id="settings-schedule-end" value="07:00" />
-          </label>
+          <section class="settings-card">
+            <h3>Download hours</h3>
+            <div class="field toggle">
+              <label for="settings-schedule-enabled">Enable schedule</label>
+              <input type="checkbox" id="settings-schedule-enabled" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="settings-schedule-start">Start</label>
+                <input type="time" id="settings-schedule-start" value="23:00" />
+              </div>
+              <div class="field">
+                <label for="settings-schedule-end">End</label>
+                <input type="time" id="settings-schedule-end" value="07:00" />
+              </div>
+            </div>
+            <p class="hint">Only download inside this window; active downloads pause outside it.</p>
+          </section>
 
-          <label>
-            LLM URL
-            <input type="text" id="settings-llm-url" placeholder="https://api.deepseek.com" />
-          </label>
-          <label>
-            LLM Key
-            <input type="password" id="settings-llm-key" placeholder="sk-..." />
-          </label>
-          <label>
-            LLM Model
-            <select id="settings-llm-model" disabled>
-              <option value="">(enter LLM key)</option>
-            </select>
-          </label>
-          <button class="btn" data-action="test-llm" id="test-llm-btn">Test LLM</button>
-          <span id="llm-status" class="llm-status"></span>
-
-          <button class="btn primary" data-action="apply-settings">Apply</button>
-          <div class="settings-note">Mimic playback: full speed for the initial burst, then throttled to the set rate (looks like real-time viewing). Download hours: only download inside this window; active downloads pause outside it. Finished files are sorted into Movies / Kids / Shows (AI decides, or pick per download). The LLM model list is fetched from your provider once a key is entered.</div>
+          <section class="settings-card">
+            <h3>AI classification (LLM)</h3>
+            <div class="field">
+              <label for="settings-llm-url">LLM URL</label>
+              <input type="text" id="settings-llm-url" placeholder="https://api.deepseek.com" />
+            </div>
+            <div class="field">
+              <label for="settings-llm-key">LLM Key</label>
+              <input type="password" id="settings-llm-key" placeholder="sk-..." />
+            </div>
+            <div class="field">
+              <label for="settings-llm-model">Model</label>
+              <select id="settings-llm-model" disabled>
+                <option value="">(enter LLM key)</option>
+              </select>
+            </div>
+            <div class="field-actions">
+              <button class="btn" data-action="test-llm" id="test-llm-btn">Test connection</button>
+              <span id="llm-status" class="llm-status"></span>
+            </div>
+            <p class="hint">Finished files are sorted into Movies / Kids / Shows. The model list is fetched from your provider once a key is entered.</p>
+          </section>
         </div>
+        <p class="hint settings-autosave">Settings apply automatically when you change them.</p>
       </div>
     </main>
 

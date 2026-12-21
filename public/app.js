@@ -316,7 +316,7 @@ document.addEventListener('click', (e) => {
   doAction(action, id);
 });
 
-document.querySelectorAll('.settings-bar input, .settings-bar select').forEach((el) => {
+document.querySelectorAll('#settings-panel input, #settings-panel select').forEach((el) => {
   el.addEventListener('change', () => {
     applySettings();
     if (el.id === 'settings-llm-key' || el.id === 'settings-llm-url') refreshModels();
